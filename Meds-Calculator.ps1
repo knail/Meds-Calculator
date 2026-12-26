@@ -9,14 +9,22 @@ medication's fill date, quantity, and daily or weekly schedule. It can also
 show a monthly availability overview and create Outlook-compatible .ics files
 with one one-hour, one-day-reminder event per refill date.
 
+The calculator opens in burgundy dark mode. Use the theme button in the
+header to switch between dark and light mode without clearing your entries.
+
 .NOTES
 Script Name:   Meds-Calculator.ps1
 Author:        KNail
 Website:       https://www.my02dcents.com/
-Version:       1.0
+Version:       1.1
 Creation Date: 2026-11-22
-Last Updated:  2026-11-22
+Last Updated:  2026-12-26
 Purpose:       Estimate medication supply and prepare refill reminders.
+
+Version history:
+2026-12-26  1.1  Wider layout, rounded controls, burgundy dark mode, a light
+                 theme, and light-gray input fields and calendar tiles.
+2026-11-22  1.0  Initial release.
 
 This software is free to use and is provided "AS IS", without warranties of
 any kind, express or implied, including merchantability, fitness for a
@@ -40,423 +48,757 @@ Launches the medication supply calculator.
 https://www.my02dcents.com/
 #>
 
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
+# ==================================================
+# MARK: Application theme and form setup
+# ==================================================
+#region Application theme and form setup
+Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+Add-Type -AssemblyName System.Drawing -ErrorAction Stop
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
-#region Application theme and form setup
 $Script:MaxMedicationCount = 10
 $Script:MedicationEntries = [System.Collections.Generic.List[System.Object]]::new()
 $Script:CurrentMedicationResults = @()
-$Script:ThemePrimary = [System.Drawing.Color]::FromArgb(0, 100, 75)
-$Script:ThemeBanner = [System.Drawing.Color]::FromArgb(170, 90, 0)
-$Script:ThemeBannerHover = [System.Drawing.Color]::FromArgb(136, 72, 0)
-$Script:ThemeAccent = [System.Drawing.Color]::FromArgb(0, 108, 115)
-$Script:ThemeText = [System.Drawing.Color]::FromArgb(43, 52, 59)
-$Script:ThemeMutedText = [System.Drawing.Color]::FromArgb(91, 105, 112)
-$Script:ThemeBackground = [System.Drawing.Color]::FromArgb(238, 242, 244)
-$Script:ThemeSurface = [System.Drawing.Color]::FromArgb(255, 255, 255)
-$Script:ThemeSurfaceAlt = [System.Drawing.Color]::FromArgb(247, 249, 250)
-$Script:ThemeInput = [System.Drawing.Color]::FromArgb(242, 248, 244)
-$Script:ThemeBorder = [System.Drawing.Color]::FromArgb(192, 203, 208)
-$Script:ThemeHoverSurface = [System.Drawing.Color]::FromArgb(231, 241, 242)
-$Script:ThemeGreen = [System.Drawing.Color]::FromArgb(226, 243, 232)
-$Script:ThemeGreenText = [System.Drawing.Color]::FromArgb(37, 105, 66)
-$Script:ThemeRedText = [System.Drawing.Color]::FromArgb(151, 59, 54)
 $Script:UiFontFamily = 'Segoe UI'
 $Script:DatePickerFont = New-Object System.Drawing.Font($Script:UiFontFamily, 10)
+$Script:DarkMode = $true
+$Script:ThemePalettes = @{
+    Dark = @{
+        Canvas = '#160E12'; Header = '#310F18'; Card = '#28161C'; Well = '#180F13'
+        Border = '#60313C'; Text = '#FFF4F6'; Muted = '#D2B8C0'; Accent = '#FF686C'
+        Button = '#3B2029'; Hover = '#502632'; Primary = '#C32138'; PrimaryOver = '#B21D33'
+        Input = '#E4E4E4'; InputText = '#242124'; CalendarOutline = '#A52139'
+        PrimaryText = '#FFFFFF'; Available = '#22633D'; Depleted = '#A12E39'; NotFilled = '#615A5D'
+    }
+    Light = @{
+        Canvas = '#F6F1F3'; Header = '#F3DFE5'; Card = '#FFFFFF'; Well = '#FBF6F8'
+        Border = '#B58C98'; Text = '#321C24'; Muted = '#694954'; Accent = '#98223A'
+        Button = '#F4E7EB'; Hover = '#EAD3DB'; Primary = '#A52139'; PrimaryOver = '#891A2E'
+        Input = '#E4E4E4'; InputText = '#321C24'; CalendarOutline = '#98223A'
+        PrimaryText = '#FFFFFF'; Available = '#22633D'; Depleted = '#A12E39'; NotFilled = '#615A5D'
+    }
+}
 
-$form = New-Object System.Windows.Forms.Form
-$form.Text = 'Medication Calculator'
-$form.Size = New-Object System.Drawing.Size(780, [Math]::Min(835, [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Height))
-$form.StartPosition = 'CenterScreen'
-$form.FormBorderStyle = 'FixedDialog'
-$form.MaximizeBox = $false
-$form.AutoScroll = $true
-$form.AutoScrollMargin = New-Object System.Drawing.Size(0, 10)
-$form.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 10)
-$form.BackColor = $Script:ThemeBackground
-$form.ForeColor = $Script:ThemeText
+function Get-CalculatorPalette {
+    $Palette = @{}
+    $Colors = if ($Script:DarkMode) { $Script:ThemePalettes.Dark } else { $Script:ThemePalettes.Light }
+    foreach ($Key in $Colors.Keys)
+    {
+        $Palette[$Key] = [System.Drawing.ColorTranslator]::FromHtml($Colors[$Key])
+    }
+    if ([System.Windows.Forms.SystemInformation]::HighContrast)
+    {
+        foreach ($Key in @('Canvas', 'Header', 'Card', 'Well', 'Button', 'Hover', 'Input'))
+        {
+            $Palette[$Key] = [System.Drawing.SystemColors]::Window
+        }
+        foreach ($Key in @('Text', 'Muted', 'Border', 'Accent', 'Available', 'Depleted', 'NotFilled', 'InputText', 'CalendarOutline'))
+        {
+            $Palette[$Key] = [System.Drawing.SystemColors]::WindowText
+        }
+        $Palette.Primary = $Palette.PrimaryOver = [System.Drawing.SystemColors]::Highlight
+        $Palette.PrimaryText = [System.Drawing.SystemColors]::HighlightText
+    }
+    return $Palette
+}
 
-$applicationIcon = $null
+if (-not ('MedsCalculatorGuiV2.RoundedDatePicker' -as [type]))
+{
+    $ThemeReferences = @(
+        [System.Windows.Forms.Control].Assembly.Location
+        [System.ComponentModel.Component].Assembly.Location
+        [System.Drawing.Color].Assembly.Location
+        [System.Drawing.Graphics].Assembly.Location
+    ) | Select-Object -Unique
+
+    Add-Type -ReferencedAssemblies $ThemeReferences -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+
+namespace MedsCalculatorGuiV2
+{
+    internal static class RoundedSurface
+    {
+        internal static void Paint(Graphics Graphics, Rectangle Bounds, int Diameter, Color Surround, Color Fill, Color Outline)
+        {
+            Graphics.Clear(Surround);
+            int Width = Bounds.Width - 1;
+            int Height = Bounds.Height - 1;
+            Diameter = Math.Min(Diameter, Math.Min(Width, Height));
+            if (Diameter < 2)
+                return;
+
+            GraphicsState State = Graphics.Save();
+            try
+            {
+                Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (GraphicsPath Shape = new GraphicsPath())
+                using (SolidBrush Brush = new SolidBrush(Fill))
+                using (Pen Pen = new Pen(Outline))
+                {
+                    Shape.AddArc(0, 0, Diameter, Diameter, 180, 90);
+                    Shape.AddArc(Width - Diameter, 0, Diameter, Diameter, 270, 90);
+                    Shape.AddArc(Width - Diameter, Height - Diameter, Diameter, Diameter, 0, 90);
+                    Shape.AddArc(0, Height - Diameter, Diameter, Diameter, 90, 90);
+                    Shape.CloseFigure();
+                    Graphics.FillPath(Brush, Shape);
+                    Graphics.DrawPath(Pen, Shape);
+                }
+            }
+            finally { Graphics.Restore(State); }
+        }
+
+        internal static void DrawCaption(Graphics Graphics, string Text, Font Font, Rectangle Bounds, Color Color,
+            StringAlignment Alignment)
+        {
+            using (SolidBrush Brush = new SolidBrush(Color))
+            using (StringFormat Format = new StringFormat())
+            {
+                Format.Alignment = Alignment;
+                Format.LineAlignment = StringAlignment.Center;
+                Format.Trimming = StringTrimming.EllipsisCharacter;
+                Format.FormatFlags = StringFormatFlags.NoWrap;
+                Graphics.DrawString(Text, Font, Brush, Bounds, Format);
+            }
+        }
+    }
+
+    public sealed class RoundedPanel : Panel
+    {
+        public int Diameter { get; set; }
+        public Color BorderColor { get; set; }
+        public Color FocusColor { get; set; }
+
+        public RoundedPanel()
+        {
+            Diameter = 20;
+            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        protected override void OnEnter(EventArgs Args) { base.OnEnter(Args); Invalidate(); }
+        protected override void OnLeave(EventArgs Args) { base.OnLeave(Args); Invalidate(); }
+
+        protected override void OnPaintBackground(PaintEventArgs Args)
+        {
+            if (Parent == null)
+                base.OnPaintBackground(Args);
+            else
+                RoundedSurface.Paint(Args.Graphics, ClientRectangle, Diameter, Parent.BackColor,
+                    BackColor, ContainsFocus && !FocusColor.IsEmpty ? FocusColor : BorderColor);
+        }
+    }
+
+    public sealed class RoundedButton : Button
+    {
+        private bool DefaultButton;
+        public Color FocusColor { get; set; }
+
+        public RoundedButton()
+        {
+            FlatStyle = FlatStyle.Flat;
+            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        public override void NotifyDefault(bool Value)
+        {
+            base.NotifyDefault(Value);
+            DefaultButton = Value;
+            Invalidate();
+        }
+
+        protected override void OnMouseEnter(EventArgs Args) { base.OnMouseEnter(Args); Invalidate(); }
+        protected override void OnMouseLeave(EventArgs Args) { base.OnMouseLeave(Args); Invalidate(); }
+        protected override void OnMouseDown(MouseEventArgs Args) { base.OnMouseDown(Args); Invalidate(); }
+        protected override void OnMouseUp(MouseEventArgs Args) { base.OnMouseUp(Args); Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs Args)
+        {
+            if (Parent == null)
+            {
+                base.OnPaint(Args);
+                return;
+            }
+
+            Rectangle Bounds = ClientRectangle;
+            bool Hovered = Enabled && Bounds.Contains(PointToClient(Cursor.Position));
+            Color Fill = !Hovered ? BackColor :
+                Capture && MouseButtons == MouseButtons.Left ? FlatAppearance.MouseDownBackColor : FlatAppearance.MouseOverBackColor;
+            Color TextColor = Enabled ? ForeColor : SystemColors.GrayText;
+            Color Outline = Enabled && (Focused || DefaultButton) ? FocusColor : FlatAppearance.BorderColor;
+            RoundedSurface.Paint(Args.Graphics, Bounds, 14, Parent.BackColor, Fill, Outline);
+            Bounds.Inflate(-6, 0);
+            RoundedSurface.DrawCaption(Args.Graphics, Text, Font, Bounds, TextColor, StringAlignment.Center);
+            if (Focused && ShowFocusCues)
+            {
+                Bounds = ClientRectangle;
+                Bounds.Inflate(-4, -4);
+                ControlPaint.DrawFocusRectangle(Args.Graphics, Bounds, TextColor, Fill);
+            }
+        }
+    }
+
+    public sealed class RoundedDatePicker : DateTimePicker
+    {
+        public RoundedDatePicker()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        }
+
+        // Let Windows paint the active editor so date segments, keyboard input, and the popup work as usual.
+        protected override void OnGotFocus(EventArgs Args)
+        {
+            SetStyle(ControlStyles.UserPaint, false);
+            base.OnGotFocus(Args);
+            Invalidate(true);
+        }
+
+        protected override void OnLostFocus(EventArgs Args)
+        {
+            SetStyle(ControlStyles.UserPaint, true);
+            base.OnLostFocus(Args);
+            Invalidate(true);
+        }
+
+        protected override void OnValueChanged(EventArgs Args)
+        {
+            base.OnValueChanged(Args);
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs Args)
+        {
+            Args.Graphics.Clear(BackColor);
+            Rectangle Caption = new Rectangle(2, 0, Math.Max(0, Width - 24), Height);
+            RoundedSurface.DrawCaption(Args.Graphics, Text, Font, Caption, ForeColor, StringAlignment.Near);
+
+            int X = Width - 10;
+            int Y = Height / 2;
+            using (Pen Glyph = new Pen(ForeColor, 1.5f))
+            {
+                if (ShowUpDown)
+                {
+                    Args.Graphics.DrawLines(Glyph, new[] { new Point(X - 4, Y - 2), new Point(X, Y - 6), new Point(X + 4, Y - 2) });
+                    Y += 4;
+                }
+                Args.Graphics.DrawLines(Glyph, new[] { new Point(X - 4, Y - 2), new Point(X, Y + 2), new Point(X + 4, Y - 2) });
+            }
+        }
+    }
+
+    public sealed class ResultsList : ListView
+    {
+        public Color HeaderBackColor { get; set; }
+        public Color HeaderBorderColor { get; set; }
+
+        public ResultsList()
+        {
+            DoubleBuffered = true;
+            OwnerDraw = true;
+        }
+
+        protected override void OnDrawColumnHeader(DrawListViewColumnHeaderEventArgs Args)
+        {
+            Rectangle Bounds = Args.Bounds;
+            using (SolidBrush Fill = new SolidBrush(HeaderBackColor))
+                Args.Graphics.FillRectangle(Fill, Bounds);
+            using (Pen Outline = new Pen(HeaderBorderColor))
+                Args.Graphics.DrawLine(Outline, Bounds.Left, Bounds.Bottom - 1, Bounds.Right, Bounds.Bottom - 1);
+            Bounds.Inflate(-6, 0);
+            if (Bounds.Width > 0)
+                RoundedSurface.DrawCaption(Args.Graphics, Args.Header.Text, Font, Bounds, ForeColor, StringAlignment.Near);
+        }
+
+        protected override void OnDrawItem(DrawListViewItemEventArgs Args) { Args.DrawDefault = true; }
+        protected override void OnDrawSubItem(DrawListViewSubItemEventArgs Args) { Args.DrawDefault = true; }
+    }
+}
+'@
+}
+
+function Set-CalculatorTheme([System.Windows.Forms.Control]$Control, [hashtable]$Palette) {
+    $Control.ForeColor = $Palette.Text
+    if ($Control -is [System.Windows.Forms.Form])
+    {
+        $Control.BackColor = $Palette.Canvas
+    }
+    elseif ($Control -is [MedsCalculatorGuiV2.RoundedPanel])
+    {
+        $Control.BackColor = switch ($Control.Tag) {
+            'Header' { $Palette.Header }
+            'Input' { $Palette.Input }
+            'Well' { $Palette.Well }
+            'CalendarDay' { $Palette.Input }
+            'SelectedDay' { $Palette.Input }
+            default { $Palette.Card }
+        }
+        $Control.BorderColor = if ($Control.Tag -eq 'SelectedDay') { $Palette.CalendarOutline } else { $Palette.Border }
+        if ($Control.Tag -in 'Input', 'Well') { $Control.FocusColor = $Palette.Accent }
+    }
+    elseif ($Control -is [MedsCalculatorGuiV2.RoundedButton])
+    {
+        $Primary = $Control.Tag -eq 'Primary'
+        $Control.BackColor = if ($Primary) { $Palette.Primary } else { $Palette.Button }
+        $Control.ForeColor = if ($Primary) { $Palette.PrimaryText } else { $Palette.Text }
+        $Control.FlatAppearance.BorderColor = $Palette.Border
+        $Control.FlatAppearance.MouseOverBackColor = if ($Primary) { $Palette.PrimaryOver } else { $Palette.Hover }
+        $Control.FlatAppearance.MouseDownBackColor = if ($Primary) { $Palette.PrimaryOver } else { $Palette.Well }
+        $Control.FocusColor = $Palette.Accent
+    }
+    elseif ($Control -is [MedsCalculatorGuiV2.ResultsList])
+    {
+        $Control.BackColor = $Palette.Well
+        $Control.HeaderBackColor = $Palette.Button
+        $Control.HeaderBorderColor = $Palette.Border
+    }
+    elseif ($Control -is [System.Windows.Forms.DateTimePicker])
+    {
+        $Control.BackColor = $Palette.Input
+        $Control.ForeColor = $Palette.InputText
+        $Control.CalendarMonthBackground = $Palette.Input
+        $Control.CalendarForeColor = $Palette.InputText
+        $Control.CalendarTitleBackColor = $Palette.Header
+        $Control.CalendarTitleForeColor = $Palette.Text
+    }
+    elseif ($Control -is [System.Windows.Forms.TextBoxBase] -or
+            $Control -is [System.Windows.Forms.NumericUpDown] -or
+            $Control -is [System.Windows.Forms.ComboBox])
+    {
+        $Control.BackColor = $Palette.Input
+        $Control.ForeColor = $Palette.InputText
+        $Control.Invalidate($true)
+        return
+    }
+    elseif ($Control -is [System.Windows.Forms.FlowLayoutPanel] -or $Control -is [System.Windows.Forms.TableLayoutPanel])
+    {
+        $Control.BackColor = $Palette.Canvas
+    }
+    elseif ($Control -is [System.Windows.Forms.Label])
+    {
+        switch ($Control.Tag) {
+            'Muted' { $Control.ForeColor = $Palette.Muted }
+            'Accent' { $Control.ForeColor = $Palette.Accent }
+            'Active' { $Control.ForeColor = $Palette.Available }
+            'Depleted' { $Control.ForeColor = $Palette.Depleted }
+            'NotFilled' { $Control.ForeColor = $Palette.NotFilled }
+            'CalendarDate' { $Control.ForeColor = $Palette.InputText }
+            'SelectedDate' { $Control.ForeColor = $Palette.CalendarOutline }
+            'Weekday' {
+                $Control.BackColor = $Palette.Input
+                $Control.ForeColor = $Palette.InputText
+            }
+            'ResultsHint' {
+                $Control.BackColor = $Palette.Well
+                $Control.ForeColor = $Palette.Muted
+            }
+        }
+    }
+    foreach ($Child in $Control.Controls)
+    {
+        Set-CalculatorTheme -Control $Child -Palette $Palette
+    }
+    $Control.Invalidate()
+}
+
+function Add-RoundedField([System.Windows.Forms.Control]$Parent, [System.Windows.Forms.Control]$Control) {
+    # Keep the native editor, focus order, and popup inside the themed outline.
+    $Frame = [MedsCalculatorGuiV2.RoundedPanel]::new()
+    $Frame.Tag = if ($Control -is [MedsCalculatorGuiV2.ResultsList]) { 'Well' } else { 'Input' }
+    $Frame.Diameter = 14
+    $Height = [Math]::Max(36, $Control.Height + 4)
+    $Frame.SetBounds($Control.Left - 8, $Control.Top - 2, $Control.Width + 16, $Height)
+    $Control.Location = [System.Drawing.Point]::new(8, [int][Math]::Floor(($Height - $Control.Height) / 2))
+    $Frame.Controls.Add($Control)
+    $Parent.Controls.Add($Frame)
+}
+
+$Form = New-Object System.Windows.Forms.Form
+$Form.Text = 'Medication Calculator'
+$WorkingArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$Form.Size = [System.Drawing.Size]::new([Math]::Min(900, $WorkingArea.Width), [Math]::Min(930, $WorkingArea.Height))
+$ContentWidth = 832
+$Form.StartPosition = 'CenterScreen'
+$Form.FormBorderStyle = 'FixedDialog'
+$Form.MaximizeBox = $false
+$Form.AutoScroll = $true
+$Form.AutoScrollMargin = New-Object System.Drawing.Size(0, 10)
+$Form.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 10)
+
+$ApplicationIcon = $null
 # PS2EXE runs the embedded script without a script root.
 if ([string]::IsNullOrEmpty($PSScriptRoot))
 {
-    $applicationIcon = [System.Drawing.Icon]::ExtractAssociatedIcon([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName)
-    if ($null -eq $applicationIcon)
+    $ApplicationIcon = [System.Drawing.Icon]::ExtractAssociatedIcon([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName)
+    if ($null -eq $ApplicationIcon)
     {
         throw 'Could not load the application icon from the executable.'
     }
 }
 else
 {
-    $iconPath = Join-Path $PSScriptRoot 'Meds-Calculator.ico'
-    if (Test-Path -LiteralPath $iconPath -PathType Leaf)
+    $IconPath = Join-Path $PSScriptRoot 'Meds-Calculator.ico'
+    if (Test-Path -LiteralPath $IconPath -PathType Leaf)
     {
-        $applicationIcon = New-Object System.Drawing.Icon($iconPath)
+        $ApplicationIcon = New-Object System.Drawing.Icon($IconPath)
     }
 }
-if ($null -ne $applicationIcon)
+if ($null -ne $ApplicationIcon)
 {
-    $form.Icon = $applicationIcon
+    $Form.Icon = $ApplicationIcon
 }
 
 function New-SectionCard([string]$Title, [int]$X, [int]$Y, [int]$Width, [int]$Height) {
-    $panel = New-Object System.Windows.Forms.Panel
-    $panel.Location = New-Object System.Drawing.Point($X, $Y)
-    $panel.Size = New-Object System.Drawing.Size($Width, $Height)
-    $panel.BackColor = $Script:ThemeSurface
-    $panel.ForeColor = $Script:ThemeText
-    $panel.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $Panel = [MedsCalculatorGuiV2.RoundedPanel]::new()
+    $Panel.Location = New-Object System.Drawing.Point($X, $Y)
+    $Panel.Size = New-Object System.Drawing.Size($Width, $Height)
+    $Panel.AccessibleName = $Title
+    $Panel.AccessibleRole = 'Grouping'
 
-    $heading = New-Object System.Windows.Forms.Label
-    $heading.Text = $Title
-    $heading.Location = New-Object System.Drawing.Point(14, 7)
-    $heading.Size = New-Object System.Drawing.Size(($Width - 28), 22)
-    $heading.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 10, [System.Drawing.FontStyle]::Bold)
-    $heading.ForeColor = [System.Drawing.Color]::Black
-    $panel.Controls.Add($heading)
-    $form.Controls.Add($panel)
-    return $panel
+    $Heading = New-Object System.Windows.Forms.Label
+    $Heading.Text = $Title
+    $Heading.Location = New-Object System.Drawing.Point(18, 10)
+    $Heading.Size = New-Object System.Drawing.Size(($Width - 36), 22)
+    $Heading.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 10, [System.Drawing.FontStyle]::Bold)
+    $Panel.Controls.Add($Heading)
+    $Form.Controls.Add($Panel)
+    return $Panel
 }
 
 function Add-FieldLabel([System.Windows.Forms.Control]$Parent, [string]$Text, [int]$X, [int]$Y, [int]$Width) {
-    $label = New-Object System.Windows.Forms.Label
-    $label.Text = $Text
-    $label.Location = New-Object System.Drawing.Point($X, ($Y + 3))
-    $label.Size = New-Object System.Drawing.Size($Width, 22)
-    $label.ForeColor = $Script:ThemeText
-    $Parent.Controls.Add($label)
+    $Label = New-Object System.Windows.Forms.Label
+    $Label.Text = $Text
+    $Label.Location = New-Object System.Drawing.Point($X, ($Y + 3))
+    $Label.Size = New-Object System.Drawing.Size($Width, 22)
+    $Parent.Controls.Add($Label)
 }
 
 function Set-ButtonStyle([System.Windows.Forms.Button]$Button, [bool]$Primary = $false, [float]$FontSize = 10) {
-    $Button.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $Button.UseVisualStyleBackColor = $false
-    $Button.FlatAppearance.BorderSize = if ($Primary) { 0 } else { 1 }
     $Button.Cursor = [System.Windows.Forms.Cursors]::Hand
     $Button.Font = New-Object System.Drawing.Font($Script:UiFontFamily, $FontSize, [System.Drawing.FontStyle]::Bold)
-    if ($Primary)
-    {
-        $Button.BackColor = $Script:ThemeBanner
-        $Button.ForeColor = [System.Drawing.Color]::White
-        $Button.FlatAppearance.MouseOverBackColor = $Script:ThemeBannerHover
-    }
-    else
-    {
-        $Button.BackColor = $Script:ThemeSurface
-        $Button.ForeColor = $Script:ThemeText
-        $Button.FlatAppearance.BorderColor = $Script:ThemeBorder
-        $Button.FlatAppearance.MouseOverBackColor = $Script:ThemeHoverSurface
-    }
+    if ($Primary) { $Button.Tag = 'Primary' }
 }
 
 #endregion
+# ==================================================
+# ^^^^^ Application theme and form setup ^^^^^
+# ==================================================
 
+# ==================================================
+# MARK: Main window and medication input controls
+# ==================================================
 #region Main window and medication input controls
-$headerPanel = New-Object System.Windows.Forms.Panel
-$headerPanel.Location = New-Object System.Drawing.Point(0, 0)
-$headerPanel.Size = New-Object System.Drawing.Size(764, 70)
-$headerPanel.BackColor = $Script:ThemeBanner
-$headerPanel.ForeColor = $Script:ThemeText
-$form.Controls.Add($headerPanel)
+$HeaderPanel = [MedsCalculatorGuiV2.RoundedPanel]::new()
+$HeaderPanel.Location = New-Object System.Drawing.Point(20, 14)
+$HeaderPanel.Size = New-Object System.Drawing.Size($ContentWidth, 76)
+$HeaderPanel.Tag = 'Header'
+$Form.Controls.Add($HeaderPanel)
 
-$titleLabel = New-Object System.Windows.Forms.Label
-$titleLabel.Text = 'Medication Supply Calculator'
-$titleLabel.Location = New-Object System.Drawing.Point(18, 7)
-$titleLabel.Size = New-Object System.Drawing.Size(700, 29)
-$titleLabel.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 16, [System.Drawing.FontStyle]::Bold)
-$titleLabel.ForeColor = [System.Drawing.Color]::White
-$headerPanel.Controls.Add($titleLabel)
+$TitleLabel = New-Object System.Windows.Forms.Label
+$TitleLabel.Text = 'Medication Supply Calculator'
+$TitleLabel.Location = New-Object System.Drawing.Point(18, 10)
+$TitleLabel.Size = New-Object System.Drawing.Size(520, 32)
+$TitleLabel.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 18, [System.Drawing.FontStyle]::Bold)
+$HeaderPanel.Controls.Add($TitleLabel)
 
-$instructionLabel = New-Object System.Windows.Forms.Label
-$instructionLabel.Text = 'Add each medication, then check all supplies for one shared date.'
-$instructionLabel.Location = New-Object System.Drawing.Point(20, 40)
-$instructionLabel.Size = New-Object System.Drawing.Size(700, 21)
-$instructionLabel.ForeColor = [System.Drawing.Color]::White
-$headerPanel.Controls.Add($instructionLabel)
+$InstructionLabel = New-Object System.Windows.Forms.Label
+$InstructionLabel.Text = 'Add each medication, then check all supplies for one shared date.'
+$InstructionLabel.Location = New-Object System.Drawing.Point(20, 45)
+$InstructionLabel.Size = New-Object System.Drawing.Size(530, 21)
+$InstructionLabel.Tag = 'Muted'
+$HeaderPanel.Controls.Add($InstructionLabel)
 
-$countPanel = New-Object System.Windows.Forms.Panel
-$countPanel.Location = New-Object System.Drawing.Point(16, 78)
-$countPanel.Size = New-Object System.Drawing.Size(712, 44)
-$countPanel.BackColor = $Script:ThemeSurface
-$countPanel.ForeColor = $Script:ThemeText
-$countPanel.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
-$form.Controls.Add($countPanel)
+$ThemeButton = [MedsCalculatorGuiV2.RoundedButton]::new()
+$ThemeButton.Text = 'Use light mode'
+$ThemeButton.Location = [System.Drawing.Point]::new(($ContentWidth - 158), 22)
+$ThemeButton.Size = [System.Drawing.Size]::new(138, 32)
+Set-ButtonStyle -Button $ThemeButton -FontSize 9
+$ThemeButton.Visible = -not [System.Windows.Forms.SystemInformation]::HighContrast
+$ThemeButton.Add_Click({
+    $Script:DarkMode = -not $Script:DarkMode
+    $ThemeButton.Text = if ($Script:DarkMode) { 'Use light mode' } else { 'Use dark mode' }
+    $Script:Palette = Get-CalculatorPalette
+    Set-CalculatorTheme -Control $Form -Palette $Script:Palette
+})
+$HeaderPanel.Controls.Add($ThemeButton)
 
-$countLabel = New-Object System.Windows.Forms.Label
-$countLabel.Text = 'Number of medications:'
-$countLabel.Location = New-Object System.Drawing.Point(12, 10)
-$countLabel.Size = New-Object System.Drawing.Size(165, 22)
-$countLabel.ForeColor = $Script:ThemeText
-$countPanel.Controls.Add($countLabel)
+$CountPanel = [MedsCalculatorGuiV2.RoundedPanel]::new()
+$CountPanel.Location = New-Object System.Drawing.Point(20, 102)
+$CountPanel.Size = New-Object System.Drawing.Size($ContentWidth, 54)
+$Form.Controls.Add($CountPanel)
 
-$medicationCountInput = New-Object System.Windows.Forms.NumericUpDown
-$medicationCountInput.Minimum = 1
-$medicationCountInput.Maximum = $Script:MaxMedicationCount
-$medicationCountInput.Value = 1
-$medicationCountInput.Location = New-Object System.Drawing.Point(180, 8)
-$medicationCountInput.Size = New-Object System.Drawing.Size(70, 26)
-$medicationCountInput.BackColor = $Script:ThemeInput
-$medicationCountInput.ForeColor = $Script:ThemeText
-$countPanel.Controls.Add($medicationCountInput)
+$CountLabel = New-Object System.Windows.Forms.Label
+$CountLabel.Text = 'Number of medications:'
+$CountLabel.Location = New-Object System.Drawing.Point(18, 17)
+$CountLabel.Size = New-Object System.Drawing.Size(165, 22)
+$CountPanel.Controls.Add($CountLabel)
 
-$countHint = New-Object System.Windows.Forms.Label
-$countHint.Text = "Choose 1-$($Script:MaxMedicationCount)"
-$countHint.Location = New-Object System.Drawing.Point(265, 11)
-$countHint.Size = New-Object System.Drawing.Size(90, 22)
-$countHint.ForeColor = $Script:ThemeMutedText
-$countPanel.Controls.Add($countHint)
+$MedicationCountInput = New-Object System.Windows.Forms.NumericUpDown
+$MedicationCountInput.Minimum = 1
+$MedicationCountInput.Maximum = $Script:MaxMedicationCount
+$MedicationCountInput.Value = 1
+$MedicationCountInput.Location = New-Object System.Drawing.Point(194, 11)
+$MedicationCountInput.Size = New-Object System.Drawing.Size(70, 26)
+$MedicationCountInput.BorderStyle = 'None'
+$MedicationCountInput.AccessibleName = 'Number of medications'
+Add-RoundedField -Parent $CountPanel -Control $MedicationCountInput
 
-$copyFillDateButton = New-Object System.Windows.Forms.Button
-$copyFillDateButton.Text = 'Copy Med 1 Fill Date to All'
-$copyFillDateButton.Location = New-Object System.Drawing.Point(365, 6)
-$copyFillDateButton.Size = New-Object System.Drawing.Size(330, 30)
-Set-ButtonStyle -Button $copyFillDateButton -FontSize 9
-$countPanel.Controls.Add($copyFillDateButton)
+$CountHint = New-Object System.Windows.Forms.Label
+$CountHint.Text = "Choose 1-$($Script:MaxMedicationCount)"
+$CountHint.Location = New-Object System.Drawing.Point(285, 17)
+$CountHint.Size = New-Object System.Drawing.Size(90, 22)
+$CountHint.Tag = 'Muted'
+$CountPanel.Controls.Add($CountHint)
 
-$medicationListPanel = New-Object System.Windows.Forms.FlowLayoutPanel
-$medicationListPanel.Location = New-Object System.Drawing.Point(16, 132)
-$medicationListPanel.Size = New-Object System.Drawing.Size(712, 228)
-$medicationListPanel.AutoScroll = $true
-$medicationListPanel.FlowDirection = [System.Windows.Forms.FlowDirection]::TopDown
-$medicationListPanel.WrapContents = $false
-$medicationListPanel.Padding = New-Object System.Windows.Forms.Padding(5)
-$medicationListPanel.BackColor = $Script:ThemeSurfaceAlt
-$medicationListPanel.ForeColor = $Script:ThemeText
-$medicationListPanel.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
-$form.Controls.Add($medicationListPanel)
+$CopyFillDateButton = [MedsCalculatorGuiV2.RoundedButton]::new()
+$CopyFillDateButton.Text = 'Copy Med 1 Fill Date to All'
+$CopyFillDateButton.Location = New-Object System.Drawing.Point(($ContentWidth - 348), 9)
+$CopyFillDateButton.Size = New-Object System.Drawing.Size(330, 36)
+Set-ButtonStyle -Button $CopyFillDateButton -FontSize 9
+$CountPanel.Controls.Add($CopyFillDateButton)
 
-$medicationToolTip = New-Object System.Windows.Forms.ToolTip
-$medicationToolTip.SetToolTip($copyFillDateButton, 'Copies Medication 1''s fill date to the currently displayed medications. Hidden entries are unchanged.')
+$MedicationListPanel = New-Object System.Windows.Forms.FlowLayoutPanel
+$MedicationListPanel.Location = New-Object System.Drawing.Point(20, 168)
+$MedicationListPanel.Size = New-Object System.Drawing.Size($ContentWidth, 244)
+$MedicationListPanel.AutoScroll = $true
+$MedicationListPanel.FlowDirection = [System.Windows.Forms.FlowDirection]::TopDown
+$MedicationListPanel.WrapContents = $false
+$MedicationListPanel.Padding = New-Object System.Windows.Forms.Padding(0)
+$Form.Controls.Add($MedicationListPanel)
+
+$MedicationToolTip = New-Object System.Windows.Forms.ToolTip
+$MedicationToolTip.SetToolTip($CopyFillDateButton, 'Copies Medication 1''s fill date to the currently displayed medications. Hidden entries are unchanged.')
 
 function New-MedicationEntry([int]$Number) {
-    $panel = New-Object System.Windows.Forms.Panel
-    $panel.Size = New-Object System.Drawing.Size(680, 100)
-    $panel.Margin = New-Object System.Windows.Forms.Padding(3, 3, 3, 5)
-    $panel.BackColor = $Script:ThemeSurface
-    $panel.ForeColor = $Script:ThemeText
-    $panel.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $Panel = [MedsCalculatorGuiV2.RoundedPanel]::new()
+    $Panel.Size = New-Object System.Drawing.Size(($ContentWidth - 22), 112)
+    $Panel.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 10)
+    $Panel.AccessibleName = "Medication $Number"
+    $Panel.AccessibleRole = 'Grouping'
 
-    $heading = New-Object System.Windows.Forms.Label
-    $heading.Text = "MEDICATION $Number"
-    $heading.Location = New-Object System.Drawing.Point(10, 5)
-    $heading.Size = New-Object System.Drawing.Size(650, 20)
-    $heading.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 10, ([System.Drawing.FontStyle]::Bold -bor [System.Drawing.FontStyle]::Underline))
-    $heading.ForeColor = [System.Drawing.Color]::Black
-    $panel.Controls.Add($heading)
+    $Heading = New-Object System.Windows.Forms.Label
+    $Heading.Text = "Medication $Number"
+    $Heading.Location = New-Object System.Drawing.Point(18, 8)
+    $Heading.Size = New-Object System.Drawing.Size(($Panel.Width - 36), 20)
+    $Heading.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 10, [System.Drawing.FontStyle]::Bold)
+    $Heading.Tag = 'Accent'
+    $Panel.Controls.Add($Heading)
 
-    Add-FieldLabel -Parent $panel -Text 'Name:' -X 12 -Y 30 -Width 100
-    $nameInput = New-Object System.Windows.Forms.TextBox
-    $nameInput.Location = New-Object System.Drawing.Point(120, 28)
-    $nameInput.Size = New-Object System.Drawing.Size(235, 25)
-    $nameInput.MaxLength = 100
-    $nameInput.BackColor = $Script:ThemeInput
-    $nameInput.ForeColor = $Script:ThemeText
-    $panel.Controls.Add($nameInput)
-    $medicationToolTip.SetToolTip($nameInput, 'Optional. A generic medication label is used when blank.')
+    Add-FieldLabel -Parent $Panel -Text 'Name:' -X 18 -Y 35 -Width 100
+    $NameInput = New-Object System.Windows.Forms.TextBox
+    $NameInput.Location = New-Object System.Drawing.Point(128, 30)
+    $NameInput.Size = New-Object System.Drawing.Size(302, 25)
+    $NameInput.MaxLength = 100
+    $NameInput.BorderStyle = 'None'
+    $NameInput.AccessibleName = "Medication $Number name"
+    Add-RoundedField -Parent $Panel -Control $NameInput
+    $MedicationToolTip.SetToolTip($NameInput, 'Optional. A generic medication label is used when blank.')
 
-    Add-FieldLabel -Parent $panel -Text 'Fill Date:' -X 360 -Y 30 -Width 80
-    $fillDatePicker = New-Object System.Windows.Forms.DateTimePicker
-    $fillDatePicker.Format = 'Short'
-    $fillDatePicker.Location = New-Object System.Drawing.Point(445, 28)
-    $fillDatePicker.AutoSize = $false
-    $fillDatePicker.Size = New-Object System.Drawing.Size(227, 28)
-    $fillDatePicker.Font = $Script:DatePickerFont
-    $fillDatePicker.CalendarMonthBackground = $Script:ThemeInput
-    $fillDatePicker.CalendarForeColor = $Script:ThemeText
-    $panel.Controls.Add($fillDatePicker)
+    Add-FieldLabel -Parent $Panel -Text 'Fill Date:' -X 454 -Y 35 -Width 80
+    $FillDatePicker = [MedsCalculatorGuiV2.RoundedDatePicker]::new()
+    $FillDatePicker.Format = 'Short'
+    $FillDatePicker.Location = New-Object System.Drawing.Point(546, 30)
+    $FillDatePicker.AutoSize = $false
+    $FillDatePicker.Size = New-Object System.Drawing.Size(($Panel.Width - 572), 28)
+    $FillDatePicker.Font = $Script:DatePickerFont
+    $FillDatePicker.AccessibleName = "Medication $Number fill date"
+    Add-RoundedField -Parent $Panel -Control $FillDatePicker
 
-    Add-FieldLabel -Parent $panel -Text 'Quantity:' -X 12 -Y 69 -Width 100
-    $quantityInput = New-Object System.Windows.Forms.NumericUpDown
-    $quantityInput.Minimum = 1
-    $quantityInput.Maximum = 10000
-    $quantityInput.Value = 30
-    $quantityInput.Location = New-Object System.Drawing.Point(120, 67)
-    $quantityInput.Size = New-Object System.Drawing.Size(100, 25)
-    $quantityInput.BackColor = $Script:ThemeInput
-    $quantityInput.ForeColor = $Script:ThemeText
-    $panel.Controls.Add($quantityInput)
+    Add-FieldLabel -Parent $Panel -Text 'Quantity:' -X 18 -Y 75 -Width 100
+    $QuantityInput = New-Object System.Windows.Forms.NumericUpDown
+    $QuantityInput.Minimum = 1
+    $QuantityInput.Maximum = 10000
+    $QuantityInput.Value = 30
+    $QuantityInput.Location = New-Object System.Drawing.Point(128, 71)
+    $QuantityInput.Size = New-Object System.Drawing.Size(100, 25)
+    $QuantityInput.BorderStyle = 'None'
+    $QuantityInput.AccessibleName = "Medication $Number quantity"
+    Add-RoundedField -Parent $Panel -Control $QuantityInput
 
-    Add-FieldLabel -Parent $panel -Text 'Doses taken:' -X 230 -Y 69 -Width 90
-    $dosesInput = New-Object System.Windows.Forms.NumericUpDown
-    $dosesInput.Minimum = 1
-    $dosesInput.Maximum = 4
-    $dosesInput.Value = 1
-    $dosesInput.Location = New-Object System.Drawing.Point(325, 67)
-    $dosesInput.Size = New-Object System.Drawing.Size(65, 25)
-    $dosesInput.BackColor = $Script:ThemeInput
-    $dosesInput.ForeColor = $Script:ThemeText
-    $panel.Controls.Add($dosesInput)
+    Add-FieldLabel -Parent $Panel -Text 'Doses taken:' -X 252 -Y 75 -Width 100
+    $DosesInput = New-Object System.Windows.Forms.NumericUpDown
+    $DosesInput.Minimum = 1
+    $DosesInput.Maximum = 4
+    $DosesInput.Value = 1
+    $DosesInput.Location = New-Object System.Drawing.Point(362, 71)
+    $DosesInput.Size = New-Object System.Drawing.Size(68, 25)
+    $DosesInput.BorderStyle = 'None'
+    $DosesInput.AccessibleName = "Medication $Number doses taken"
+    Add-RoundedField -Parent $Panel -Control $DosesInput
 
-    $frequencyBox = New-Object System.Windows.Forms.ComboBox
-    $frequencyBox.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
-    [void]$frequencyBox.Items.AddRange([object[]]@('Daily', 'Weekly'))
-    $frequencyBox.SelectedIndex = 0
-    $frequencyBox.Location = New-Object System.Drawing.Point(400, 67)
-    $frequencyBox.Size = New-Object System.Drawing.Size(130, 25)
-    $frequencyBox.BackColor = $Script:ThemeInput
-    $frequencyBox.ForeColor = $Script:ThemeText
-    $panel.Controls.Add($frequencyBox)
-    $medicationToolTip.SetToolTip($frequencyBox, 'Weekly means one dose on the fill-date weekday, repeated every 7 days.')
-    $frequencyBox.Add_SelectedIndexChanged({
-        if ($frequencyBox.SelectedItem -eq 'Weekly')
+    Add-FieldLabel -Parent $Panel -Text 'Schedule:' -X 454 -Y 75 -Width 80
+    $FrequencyBox = New-Object System.Windows.Forms.ComboBox
+    $FrequencyBox.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    $FrequencyBox.FlatStyle = 'Flat'
+    [void]$FrequencyBox.Items.AddRange([object[]]@('Daily', 'Weekly'))
+    $FrequencyBox.SelectedIndex = 0
+    $FrequencyBox.Location = New-Object System.Drawing.Point(546, 71)
+    $FrequencyBox.Size = New-Object System.Drawing.Size(($Panel.Width - 572), 25)
+    $FrequencyBox.AccessibleName = "Medication $Number dosing frequency"
+    Add-RoundedField -Parent $Panel -Control $FrequencyBox
+    $MedicationToolTip.SetToolTip($FrequencyBox, 'Weekly means one dose on the fill-date weekday, repeated every 7 days.')
+    $FrequencyBox.Add_SelectedIndexChanged({
+        if ($FrequencyBox.SelectedItem -eq 'Weekly')
         {
-            $dosesInput.Value = 1
-            $dosesInput.Enabled = $false
+            $DosesInput.Value = 1
+            $DosesInput.Enabled = $false
         }
         else
         {
-            $dosesInput.Enabled = $true
+            $DosesInput.Enabled = $true
         }
     }.GetNewClosure())
 
     return [PSCustomObject]@{
-        Panel = $panel
-        Heading = $heading
-        NameInput = $nameInput
-        FillDatePicker = $fillDatePicker
-        QuantityInput = $quantityInput
-        DosesInput = $dosesInput
-        FrequencyBox = $frequencyBox
+        Panel = $Panel
+        Heading = $Heading
+        NameInput = $NameInput
+        FillDatePicker = $FillDatePicker
+        QuantityInput = $QuantityInput
+        DosesInput = $DosesInput
+        FrequencyBox = $FrequencyBox
     }
 }
 
 function Sync-MedicationEntries {
-    $targetCount = [int]$medicationCountInput.Value
-    while ($Script:MedicationEntries.Count -lt $targetCount)
+    $TargetCount = [int]$MedicationCountInput.Value
+    while ($Script:MedicationEntries.Count -lt $TargetCount)
     {
-        $entry = New-MedicationEntry -Number ($Script:MedicationEntries.Count + 1)
-        [void]$Script:MedicationEntries.Add($entry)
-        $medicationListPanel.Controls.Add($entry.Panel)
+        $Entry = New-MedicationEntry -Number ($Script:MedicationEntries.Count + 1)
+        [void]$Script:MedicationEntries.Add($Entry)
+        $MedicationListPanel.Controls.Add($Entry.Panel)
+        Set-CalculatorTheme -Control $Entry.Panel -Palette $Script:Palette
     }
-    for ($index = 0; $index -lt $Script:MedicationEntries.Count; $index++)
+    for ($Index = 0; $Index -lt $Script:MedicationEntries.Count; $Index++)
     {
-        $entry = $Script:MedicationEntries[$index]
-        $entry.Panel.Visible = $index -lt $targetCount
+        $Entry = $Script:MedicationEntries[$Index]
+        $Entry.Panel.Visible = $Index -lt $TargetCount
     }
 }
-$medicationCountInput.Add_ValueChanged({ Sync-MedicationEntries })
+$Script:Palette = Get-CalculatorPalette
+$MedicationCountInput.Add_ValueChanged({ Sync-MedicationEntries })
 Sync-MedicationEntries
 
 #endregion
+# ==================================================
+# ^^^^^ Main window and medication input controls ^^^^^
+# ==================================================
 
+# ==================================================
+# MARK: Shared date, result, and action controls
+# ==================================================
 #region Shared date, result, and action controls
-$sharedCard = New-SectionCard -Title 'Spot Check Date' -X 16 -Y 370 -Width 712 -Height 74
-$spotHeading = $sharedCard.Controls[0]
-$spotHeading.Location = New-Object System.Drawing.Point(170, 23)
-$spotHeading.Size = New-Object System.Drawing.Size(180, 28)
-$spotHeading.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
-$checkDatePicker = New-Object System.Windows.Forms.DateTimePicker
-$checkDatePicker.Format = 'Short'
-$checkDatePicker.Location = New-Object System.Drawing.Point(360, 23)
-$checkDatePicker.AutoSize = $false
-$checkDatePicker.Size = New-Object System.Drawing.Size(180, 28)
-$checkDatePicker.Font = $Script:DatePickerFont
-$checkDatePicker.CalendarMonthBackground = $Script:ThemeInput
-$checkDatePicker.CalendarForeColor = $Script:ThemeText
-$sharedCard.Controls.Add($checkDatePicker)
+$SharedCard = New-SectionCard -Title 'Spot Check Date' -X 20 -Y 424 -Width $ContentWidth -Height 66
+$SpotHeading = $SharedCard.Controls[0]
+$SpotHeading.Location = New-Object System.Drawing.Point(203, 18)
+$SpotHeading.Size = New-Object System.Drawing.Size(180, 28)
+$SpotHeading.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+$CheckDatePicker = [MedsCalculatorGuiV2.RoundedDatePicker]::new()
+$CheckDatePicker.Format = 'Short'
+$CheckDatePicker.Location = New-Object System.Drawing.Point(400, 17)
+$CheckDatePicker.AutoSize = $false
+$CheckDatePicker.Size = New-Object System.Drawing.Size(222, 28)
+$CheckDatePicker.Font = $Script:DatePickerFont
+$CheckDatePicker.AccessibleName = 'Spot check date'
+Add-RoundedField -Parent $SharedCard -Control $CheckDatePicker
 
-$calculateButton = New-Object System.Windows.Forms.Button
-$calculateButton.Text = 'Calculate All Medications'
-$calculateButton.Location = New-Object System.Drawing.Point(16, 454)
-$calculateButton.Size = New-Object System.Drawing.Size(712, 38)
-$calculateButton.TabIndex = 1
-Set-ButtonStyle -Button $calculateButton -Primary $true -FontSize 11
-$form.Controls.Add($calculateButton)
-$form.AcceptButton = $calculateButton
+$CalculateButton = [MedsCalculatorGuiV2.RoundedButton]::new()
+$CalculateButton.Text = 'Calculate All Medications'
+$CalculateButton.Location = New-Object System.Drawing.Point(20, 502)
+$CalculateButton.Size = New-Object System.Drawing.Size($ContentWidth, 42)
+Set-ButtonStyle -Button $CalculateButton -Primary $true -FontSize 11
+$Form.Controls.Add($CalculateButton)
+$Form.AcceptButton = $CalculateButton
 
-$resultPanel = New-SectionCard -Title 'Remaining Quantity and Refill Date' -X 16 -Y 502 -Width 712 -Height 110
-$resultsList = New-Object System.Windows.Forms.ListView
-$resultsList.View = [System.Windows.Forms.View]::Details
-$resultsList.HeaderStyle = [System.Windows.Forms.ColumnHeaderStyle]::Nonclickable
-$resultsList.FullRowSelect = $true
-$resultsList.GridLines = $true
-$resultsList.ShowItemToolTips = $true
-$resultsList.BackColor = $Script:ThemeInput
-$resultsList.ForeColor = $Script:ThemeText
-$resultsList.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 9)
-$resultsList.Location = New-Object System.Drawing.Point(14, 31)
-$resultsList.Size = New-Object System.Drawing.Size(680, 68)
-[void]$resultsList.Columns.Add('Med Name', 230)
-[void]$resultsList.Columns.Add('Qty on Spot Check Date', 245)
-[void]$resultsList.Columns.Add('Refill Date', 170)
-$resultPanel.Controls.Add($resultsList)
+$ResultPanel = New-SectionCard -Title 'Remaining Quantity and Refill Date' -X 20 -Y 556 -Width $ContentWidth -Height 120
+$ResultsList = [MedsCalculatorGuiV2.ResultsList]::new()
+$ResultsList.View = [System.Windows.Forms.View]::Details
+$ResultsList.HeaderStyle = [System.Windows.Forms.ColumnHeaderStyle]::Nonclickable
+$ResultsList.FullRowSelect = $true
+$ResultsList.ShowItemToolTips = $true
+$ResultsList.BorderStyle = 'None'
+$ResultsList.AccessibleName = 'Remaining quantity and refill date'
+$ResultsList.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 9)
+[void]$ResultsList.Columns.Add('Med Name', 320)
+[void]$ResultsList.Columns.Add('Qty on Spot Check Date', 260)
+[void]$ResultsList.Columns.Add('Refill Date', 185)
+$ResultsList.Location = New-Object System.Drawing.Point(24, 38)
+$ResultsList.Size = New-Object System.Drawing.Size(($ContentWidth - 48), 68)
+Add-RoundedField -Parent $ResultPanel -Control $ResultsList
 
-$resultsHint = New-Object System.Windows.Forms.Label
-$resultsHint.Text = 'Enter medication details, then calculate to see each remaining quantity.'
-$resultsHint.Location = New-Object System.Drawing.Point(20, 54)
-$resultsHint.Size = New-Object System.Drawing.Size(640, 20)
-$resultsHint.BackColor = $Script:ThemeInput
-$resultsHint.ForeColor = $Script:ThemeText
-$resultsHint.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 9)
-$resultPanel.Controls.Add($resultsHint)
-$resultsHint.BringToFront()
+$ResultsHint = New-Object System.Windows.Forms.Label
+$ResultsHint.Text = 'Enter medication details, then calculate to see each remaining quantity.'
+$ResultsHint.Location = New-Object System.Drawing.Point(30, 61)
+$ResultsHint.Size = New-Object System.Drawing.Size(($ContentWidth - 60), 20)
+$ResultsHint.Tag = 'ResultsHint'
+$ResultsHint.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 9)
+$ResultPanel.Controls.Add($ResultsHint)
+$ResultsHint.BringToFront()
 
-$calendarButton = New-Object System.Windows.Forms.Button
-$calendarButton.Text = 'View Availability Calendar'
-$calendarButton.Location = New-Object System.Drawing.Point(16, 622)
-$calendarButton.Size = New-Object System.Drawing.Size(712, 36)
-$calendarButton.TabIndex = 2
-Set-ButtonStyle -Button $calendarButton -FontSize 11
-$calendarButton.BackColor = $Script:ThemeGreen
-$calendarButton.ForeColor = $Script:ThemeGreenText
-$calendarButton.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(207, 234, 215)
-$form.Controls.Add($calendarButton)
+$CalendarButton = [MedsCalculatorGuiV2.RoundedButton]::new()
+$CalendarButton.Text = 'View Availability Calendar'
+$CalendarButton.Location = New-Object System.Drawing.Point(20, 688)
+$CalendarButton.Size = New-Object System.Drawing.Size($ContentWidth, 42)
+Set-ButtonStyle -Button $CalendarButton -FontSize 11
+$Form.Controls.Add($CalendarButton)
 
-$appointmentCard = New-SectionCard -Title 'Create Refill Appointments' -X 16 -Y 670 -Width 712 -Height 118
-Add-FieldLabel -Parent $appointmentCard -Text 'Days before refill:' -X 12 -Y 36 -Width 130
-$daysBeforeInput = New-Object System.Windows.Forms.NumericUpDown
-$daysBeforeInput.Minimum = 0
-$daysBeforeInput.Maximum = ([datetime]::MaxValue.Date - [datetime]::MinValue.Date).Days
-$daysBeforeInput.Value = 0
-$daysBeforeInput.Location = New-Object System.Drawing.Point(145, 33)
-$daysBeforeInput.Size = New-Object System.Drawing.Size(90, 26)
-$daysBeforeInput.BackColor = $Script:ThemeInput
-$daysBeforeInput.ForeColor = $Script:ThemeText
-$appointmentCard.Controls.Add($daysBeforeInput)
+$AppointmentCard = New-SectionCard -Title 'Create Refill Appointments' -X 20 -Y 742 -Width $ContentWidth -Height 132
+Add-FieldLabel -Parent $AppointmentCard -Text 'Days before refill:' -X 18 -Y 40 -Width 130
+$DaysBeforeInput = New-Object System.Windows.Forms.NumericUpDown
+$DaysBeforeInput.Minimum = 0
+$DaysBeforeInput.Maximum = ([datetime]::MaxValue.Date - [datetime]::MinValue.Date).Days
+$DaysBeforeInput.Value = 0
+$DaysBeforeInput.Location = New-Object System.Drawing.Point(158, 36)
+$DaysBeforeInput.Size = New-Object System.Drawing.Size(90, 26)
+$DaysBeforeInput.BorderStyle = 'None'
+$DaysBeforeInput.AccessibleName = 'Days before refill'
+Add-RoundedField -Parent $AppointmentCard -Control $DaysBeforeInput
 
-Add-FieldLabel -Parent $appointmentCard -Text 'Appointment time:' -X 255 -Y 36 -Width 125
-$appointmentTimePicker = New-Object System.Windows.Forms.DateTimePicker
-$appointmentTimePicker.Format = [System.Windows.Forms.DateTimePickerFormat]::Time
-$appointmentTimePicker.ShowUpDown = $true
-$appointmentTimePicker.Value = (Get-Date).Date.AddHours(9)
-$appointmentTimePicker.Location = New-Object System.Drawing.Point(383, 33)
-$appointmentTimePicker.AutoSize = $false
-$appointmentTimePicker.Size = New-Object System.Drawing.Size(120, 28)
-$appointmentTimePicker.BackColor = $Script:ThemeInput
-$appointmentTimePicker.ForeColor = $Script:ThemeText
-$appointmentTimePicker.CalendarMonthBackground = $Script:ThemeInput
-$appointmentTimePicker.CalendarForeColor = $Script:ThemeText
-$appointmentCard.Controls.Add($appointmentTimePicker)
+Add-FieldLabel -Parent $AppointmentCard -Text 'Appointment time:' -X 277 -Y 40 -Width 130
+$AppointmentTimePicker = [MedsCalculatorGuiV2.RoundedDatePicker]::new()
+$AppointmentTimePicker.Format = [System.Windows.Forms.DateTimePickerFormat]::Time
+$AppointmentTimePicker.ShowUpDown = $true
+$AppointmentTimePicker.Value = (Get-Date).Date.AddHours(9)
+$AppointmentTimePicker.Location = New-Object System.Drawing.Point(422, 36)
+$AppointmentTimePicker.AutoSize = $false
+$AppointmentTimePicker.Size = New-Object System.Drawing.Size(154, 28)
+$AppointmentTimePicker.AccessibleName = 'Appointment time'
+Add-RoundedField -Parent $AppointmentCard -Control $AppointmentTimePicker
 
-$appointmentDateHint = New-Object System.Windows.Forms.Label
-$appointmentDateHint.Text = '0 = refill day'
-$appointmentDateHint.Location = New-Object System.Drawing.Point(520, 36)
-$appointmentDateHint.Size = New-Object System.Drawing.Size(175, 22)
-$appointmentDateHint.ForeColor = $Script:ThemeMutedText
-$appointmentCard.Controls.Add($appointmentDateHint)
+$AppointmentDateHint = New-Object System.Windows.Forms.Label
+$AppointmentDateHint.Text = '0 = refill day'
+$AppointmentDateHint.Location = New-Object System.Drawing.Point(602, 43)
+$AppointmentDateHint.Size = New-Object System.Drawing.Size(175, 22)
+$AppointmentDateHint.Tag = 'Muted'
+$AppointmentCard.Controls.Add($AppointmentDateHint)
 
-$appointmentButton = New-Object System.Windows.Forms.Button
-$appointmentButton.Text = 'Create Refill Appointments (.ics)'
-$appointmentButton.Location = New-Object System.Drawing.Point(12, 72)
-$appointmentButton.Size = New-Object System.Drawing.Size(430, 36)
-$appointmentButton.TabIndex = 3
-Set-ButtonStyle -Button $appointmentButton -FontSize 11
-$appointmentCard.Controls.Add($appointmentButton)
+$AppointmentButton = [MedsCalculatorGuiV2.RoundedButton]::new()
+$AppointmentButton.Text = 'Create Refill Appointments (.ics)'
+$AppointmentButton.Location = New-Object System.Drawing.Point(18, 82)
+$AppointmentButton.Size = New-Object System.Drawing.Size(470, 38)
+Set-ButtonStyle -Button $AppointmentButton -FontSize 11
+$AppointmentCard.Controls.Add($AppointmentButton)
 
-$appointmentHint = New-Object System.Windows.Forms.Label
-$appointmentHint.Text = '1 hr; alert 1 day before appointment'
-$appointmentHint.Location = New-Object System.Drawing.Point(452, 79)
-$appointmentHint.Size = New-Object System.Drawing.Size(245, 22)
-$appointmentHint.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 8)
-$appointmentHint.ForeColor = $Script:ThemeMutedText
-$appointmentCard.Controls.Add($appointmentHint)
+$AppointmentHint = New-Object System.Windows.Forms.Label
+$AppointmentHint.Text = '1 hr; alert 1 day before appointment'
+$AppointmentHint.Location = New-Object System.Drawing.Point(505, 92)
+$AppointmentHint.Size = New-Object System.Drawing.Size(245, 22)
+$AppointmentHint.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 8)
+$AppointmentHint.Tag = 'Muted'
+$AppointmentCard.Controls.Add($AppointmentHint)
 
-$appointmentToolTip = New-Object System.Windows.Forms.ToolTip
-$appointmentToolTip.SetToolTip($appointmentButton, 'Creates one appointment file per refill date, with an alert one day before each appointment.')
+$AppointmentToolTip = New-Object System.Windows.Forms.ToolTip
+$AppointmentToolTip.SetToolTip($AppointmentButton, 'Creates one appointment file per refill date, with an alert one day before each appointment.')
 
 #endregion
+# ==================================================
+# ^^^^^ Shared date, result, and action controls ^^^^^
+# ==================================================
 
+# ==================================================
+# MARK: Supply calculations and iCalendar text helpers
+# ==================================================
 #region Supply calculations and iCalendar text helpers
 function Get-RefillDate([datetime]$FillDate, [int]$Quantity, [int]$Doses, [string]$Frequency) {
     if ($Frequency -eq 'Weekly')
@@ -470,380 +812,390 @@ function Get-RefillDate([datetime]$FillDate, [int]$Quantity, [int]$Doses, [strin
 function Get-RemainingQuantity([int]$Quantity, [int]$Doses, [string]$Frequency, [int]$DaysElapsed) {
     if ($Frequency -eq 'Weekly')
     {
-        $dosesTaken = if ($DaysElapsed -gt 0) { [Math]::Floor(($DaysElapsed - 1) / 7) + 1 } else { 0 }
-        return [Math]::Max(0, $Quantity - $dosesTaken)
+        $DosesTaken = if ($DaysElapsed -gt 0) { [Math]::Floor(($DaysElapsed - 1) / 7) + 1 } else { 0 }
+        return [Math]::Max(0, $Quantity - $DosesTaken)
     }
 
     return [Math]::Max(0, $Quantity - ($DaysElapsed * $Doses))
 }
 
 function ConvertTo-IcsText([string]$Text) {
-    $escapedText = $Text.Replace('\', '\\')
-    $escapedText = $escapedText.Replace(';', '\;')
-    $escapedText = $escapedText.Replace(',', '\,')
-    $escapedText = $escapedText.Replace("`r`n", '\n')
-    $escapedText = $escapedText.Replace("`r", '\n')
-    $escapedText = $escapedText.Replace("`n", '\n')
-    return $escapedText
+    $EscapedText = $Text.Replace('\', '\\')
+    $EscapedText = $EscapedText.Replace(';', '\;')
+    $EscapedText = $EscapedText.Replace(',', '\,')
+    $EscapedText = $EscapedText.Replace("`r`n", '\n')
+    $EscapedText = $EscapedText.Replace("`r", '\n')
+    $EscapedText = $EscapedText.Replace("`n", '\n')
+    return $EscapedText
 }
 
 function ConvertTo-IcsContentLine([string]$Line) {
-    $builder = New-Object System.Text.StringBuilder
-    $lineBytes = 0
-    $elements = [System.Globalization.StringInfo]::GetTextElementEnumerator($Line)
-    while ($elements.MoveNext())
+    $Builder = New-Object System.Text.StringBuilder
+    $LineBytes = 0
+    $Elements = [System.Globalization.StringInfo]::GetTextElementEnumerator($Line)
+    while ($Elements.MoveNext())
     {
-        $element = $elements.GetTextElement()
-        $elementBytes = [System.Text.Encoding]::UTF8.GetByteCount($element)
-        if ($lineBytes + $elementBytes -gt 75)
+        $Element = $Elements.GetTextElement()
+        $ElementBytes = [System.Text.Encoding]::UTF8.GetByteCount($Element)
+        if ($LineBytes + $ElementBytes -gt 75)
         {
-            [void]$builder.Append("`r`n ")
-            $lineBytes = 1
+            [void]$Builder.Append("`r`n ")
+            $LineBytes = 1
         }
-        [void]$builder.Append($element)
-        $lineBytes += $elementBytes
+        [void]$Builder.Append($Element)
+        $LineBytes += $ElementBytes
     }
-    return $builder.ToString()
+    return $Builder.ToString()
 }
 
 #endregion
+# ==================================================
+# ^^^^^ Supply calculations and iCalendar text helpers ^^^^^
+# ==================================================
 
+# ==================================================
+# MARK: Medication result calculations
+# ==================================================
 #region Medication result calculations
 function Get-MedicationResults([datetime]$AsOfDate) {
-    $results = [System.Collections.Generic.List[System.Object]]::new()
-    $count = [int]$medicationCountInput.Value
-    for ($index = 0; $index -lt $count; $index++)
+    $Results = [System.Collections.Generic.List[System.Object]]::new()
+    $Count = [int]$MedicationCountInput.Value
+    for ($Index = 0; $Index -lt $Count; $Index++)
     {
-        $entry = $Script:MedicationEntries[$index]
-        $name = $entry.NameInput.Text.Trim()
-        if ([string]::IsNullOrWhiteSpace($name))
+        $Entry = $Script:MedicationEntries[$Index]
+        $Name = $Entry.NameInput.Text.Trim()
+        if ([string]::IsNullOrWhiteSpace($Name))
         {
-            $name = "Medication $($index + 1)"
+            $Name = "Medication $($Index + 1)"
         }
 
-        $fillDate = $entry.FillDatePicker.Value.Date
-        $quantity = [int]$entry.QuantityInput.Value
-        $doses = [int]$entry.DosesInput.Value
-        $frequency = [string]$entry.FrequencyBox.SelectedItem
-        $hasStarted = $AsOfDate.Date -ge $fillDate
-        $remaining = if ($hasStarted)
+        $FillDate = $Entry.FillDatePicker.Value.Date
+        $Quantity = [int]$Entry.QuantityInput.Value
+        $Doses = [int]$Entry.DosesInput.Value
+        $Frequency = [string]$Entry.FrequencyBox.SelectedItem
+        $HasStarted = $AsOfDate.Date -ge $FillDate
+        $Remaining = if ($HasStarted)
         {
-            $daysElapsed = ($AsOfDate.Date - $fillDate).Days
-            Get-RemainingQuantity -Quantity $quantity -Doses $doses -Frequency $frequency -DaysElapsed $daysElapsed
+            $DaysElapsed = ($AsOfDate.Date - $FillDate).Days
+            Get-RemainingQuantity -Quantity $Quantity -Doses $Doses -Frequency $Frequency -DaysElapsed $DaysElapsed
         }
         else
         {
             0
         }
-        $refillDate = Get-RefillDate -FillDate $fillDate -Quantity $quantity -Doses $doses -Frequency $frequency
-        [void]$results.Add([PSCustomObject]@{
-            Name = $name
-            FillDate = $fillDate
-            Quantity = $quantity
-            Doses = $doses
-            Frequency = $frequency
-            Remaining = $remaining
-            HasStarted = $hasStarted
-            RefillDate = $refillDate
+        $RefillDate = Get-RefillDate -FillDate $FillDate -Quantity $Quantity -Doses $Doses -Frequency $Frequency
+        [void]$Results.Add([PSCustomObject]@{
+            Name = $Name
+            FillDate = $FillDate
+            Quantity = $Quantity
+            Doses = $Doses
+            Frequency = $Frequency
+            Remaining = $Remaining
+            HasStarted = $HasStarted
+            RefillDate = $RefillDate
         })
     }
-    return $results.ToArray()
+    return $Results.ToArray()
 }
 
 function Update-Result {
-    $checkDate = $checkDatePicker.Value.Date
-    $results = @(Get-MedicationResults -AsOfDate $checkDate)
-    $Script:CurrentMedicationResults = $results
-    $resultsHint.Visible = $false
-    $resultsList.BeginUpdate()
+    $CheckDate = $CheckDatePicker.Value.Date
+    $Results = @(Get-MedicationResults -AsOfDate $CheckDate)
+    $Script:CurrentMedicationResults = $Results
+    $ResultsHint.Visible = $false
+    $ResultsList.BeginUpdate()
     try
     {
-        $resultsList.Columns[1].Text = 'Qty on ' + $checkDate.ToShortDateString()
-        $resultsList.Items.Clear()
-        foreach ($medication in $results)
+        $ResultsList.Columns[1].Text = 'Qty on ' + $CheckDate.ToShortDateString()
+        $ResultsList.Items.Clear()
+        foreach ($Medication in $Results)
         {
-            $availability = if ($medication.HasStarted) { [string]$medication.Remaining } else { 'Not filled yet' }
-            $item = New-Object System.Windows.Forms.ListViewItem($medication.Name)
-            [void]$item.SubItems.Add($availability)
-            [void]$item.SubItems.Add($medication.RefillDate.ToShortDateString())
-            $item.ToolTipText = $medication.Name
-            [void]$resultsList.Items.Add($item)
+            $Availability = if ($Medication.HasStarted) { [string]$Medication.Remaining } else { 'Not filled yet' }
+            $Item = New-Object System.Windows.Forms.ListViewItem($Medication.Name)
+            [void]$Item.SubItems.Add($Availability)
+            [void]$Item.SubItems.Add($Medication.RefillDate.ToShortDateString())
+            $Item.ToolTipText = $Medication.Name
+            [void]$ResultsList.Items.Add($Item)
         }
     }
     finally
     {
-        $resultsList.EndUpdate()
+        $ResultsList.EndUpdate()
     }
 }
 
 #endregion
+# ==================================================
+# ^^^^^ Medication result calculations ^^^^^
+# ==================================================
 
+# ==================================================
+# MARK: Monthly medication availability calendar
+# ==================================================
 #region Monthly medication availability calendar
 function Get-CalendarDaySummary([datetime]$CalendarDate, [object[]]$Medications) {
-    $medicationLines = [System.Collections.Generic.List[System.Object]]::new()
-    foreach ($medication in $Medications)
+    $MedicationLines = [System.Collections.Generic.List[System.Object]]::new()
+    foreach ($Medication in $Medications)
     {
-        if ($CalendarDate.Date -lt $medication.FillDate)
+        if ($CalendarDate.Date -lt $Medication.FillDate)
         {
-            $availability = 'Not filled'
-            $status = 'NotFilled'
+            $Availability = 'Not filled'
+            $Status = 'NotFilled'
         }
         else
         {
-            $daysElapsed = ($CalendarDate.Date - $medication.FillDate).Days
-            $remaining = Get-RemainingQuantity -Quantity $medication.Quantity -Doses $medication.Doses -Frequency $medication.Frequency -DaysElapsed $daysElapsed
-            $availability = [string]$remaining
-            $status = if ($remaining -gt 0) { 'Active' } else { 'Depleted' }
+            $DaysElapsed = ($CalendarDate.Date - $Medication.FillDate).Days
+            $Remaining = Get-RemainingQuantity -Quantity $Medication.Quantity -Doses $Medication.Doses -Frequency $Medication.Frequency -DaysElapsed $DaysElapsed
+            $Availability = [string]$Remaining
+            $Status = if ($Remaining -gt 0) { 'Active' } else { 'Depleted' }
         }
-        [void]$medicationLines.Add([PSCustomObject]@{
-            Text = ('{0} | {1}' -f $medication.Name, $availability)
-            Status = $status
+        [void]$MedicationLines.Add([PSCustomObject]@{
+            Text = ('{0} | {1}' -f $Medication.Name, $Availability)
+            Status = $Status
         })
     }
 
     return [PSCustomObject]@{
-        Lines = $medicationLines.ToArray()
+        Lines = $MedicationLines.ToArray()
     }
 }
 
 function Show-AvailabilityCalendar {
-    $checkDate = $checkDatePicker.Value.Date
-    $medications = @(Get-MedicationResults -AsOfDate $checkDate)
-    $themeMutedText = $Script:ThemeMutedText
-    $themeGreenText = $Script:ThemeGreenText
-    $themeRedText = $Script:ThemeRedText
-    $themeText = $Script:ThemeText
-    $themeSurface = $Script:ThemeSurface
-    $workingArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-    $calendarWidth = [Math]::Min(1280, $workingArea.Width)
-    $calendarHeight = [Math]::Min(980, $workingArea.Height)
-    $calendarForm = New-Object System.Windows.Forms.Form
-    $calendarForm.Text = 'Medication availability'
-    $calendarForm.Size = New-Object System.Drawing.Size($calendarWidth, $calendarHeight)
-    $calendarForm.StartPosition = 'CenterParent'
-    $calendarForm.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 9)
-    $calendarForm.BackColor = $Script:ThemeBackground
-    $calendarForm.ForeColor = $Script:ThemeText
+    $CheckDate = $CheckDatePicker.Value.Date
+    $Medications = @(Get-MedicationResults -AsOfDate $CheckDate)
+    $Palette = $Script:Palette
+    $WorkingArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $CalendarWidth = [Math]::Min(1280, $WorkingArea.Width)
+    $CalendarHeight = [Math]::Min(980, $WorkingArea.Height)
+    $CalendarForm = New-Object System.Windows.Forms.Form
+    $CalendarForm.Text = 'Medication availability'
+    $CalendarForm.Size = New-Object System.Drawing.Size($CalendarWidth, $CalendarHeight)
+    $CalendarForm.StartPosition = 'CenterParent'
+    $CalendarForm.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 9)
+    $CalendarForm.Icon = $Form.Icon
 
-    $previousButton = New-Object System.Windows.Forms.Button
-    $previousButton.Text = '< Previous'
-    $previousButton.Location = New-Object System.Drawing.Point(12, 14)
-    $previousButton.Size = New-Object System.Drawing.Size(100, 30)
-    Set-ButtonStyle -Button $previousButton
-    $calendarForm.Controls.Add($previousButton)
+    $PreviousButton = [MedsCalculatorGuiV2.RoundedButton]::new()
+    $PreviousButton.Text = '< Previous'
+    $PreviousButton.Location = New-Object System.Drawing.Point(12, 14)
+    $PreviousButton.Size = New-Object System.Drawing.Size(100, 30)
+    Set-ButtonStyle -Button $PreviousButton
+    $CalendarForm.Controls.Add($PreviousButton)
 
-    $calendarTitle = New-Object System.Windows.Forms.Label
-    $calendarTitle.Location = New-Object System.Drawing.Point(120, 12)
-    $calendarTitle.Size = New-Object System.Drawing.Size(($calendarWidth - 244), 34)
-    $calendarTitle.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 14, [System.Drawing.FontStyle]::Bold)
-    $calendarTitle.ForeColor = $Script:ThemeAccent
-    $calendarTitle.TextAlign = 'MiddleCenter'
-    $calendarTitle.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
-    $calendarForm.Controls.Add($calendarTitle)
+    $CalendarTitle = New-Object System.Windows.Forms.Label
+    $CalendarTitle.Location = New-Object System.Drawing.Point(120, 12)
+    $CalendarTitle.Size = New-Object System.Drawing.Size(($CalendarForm.ClientSize.Width - 240), 34)
+    $CalendarTitle.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 14, [System.Drawing.FontStyle]::Bold)
+    $CalendarTitle.Tag = 'Accent'
+    $CalendarTitle.TextAlign = 'MiddleCenter'
+    $CalendarTitle.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
+    $CalendarForm.Controls.Add($CalendarTitle)
 
-    $nextButton = New-Object System.Windows.Forms.Button
-    $nextButton.Text = 'Next >'
-    $nextButton.Location = New-Object System.Drawing.Point(($calendarWidth - 120), 14)
-    $nextButton.Size = New-Object System.Drawing.Size(100, 30)
-    $nextButton.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right
-    Set-ButtonStyle -Button $nextButton
-    $calendarForm.Controls.Add($nextButton)
+    $NextButton = [MedsCalculatorGuiV2.RoundedButton]::new()
+    $NextButton.Text = 'Next >'
+    $NextButton.Location = New-Object System.Drawing.Point(($CalendarForm.ClientSize.Width - 112), 14)
+    $NextButton.Size = New-Object System.Drawing.Size(100, 30)
+    $NextButton.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right
+    Set-ButtonStyle -Button $NextButton
+    $CalendarForm.Controls.Add($NextButton)
 
-    $calendarGrid = New-Object System.Windows.Forms.TableLayoutPanel
-    $calendarGrid.Location = New-Object System.Drawing.Point(12, 58)
-    $calendarGrid.Size = New-Object System.Drawing.Size(
-        [Math]::Max(760, $calendarForm.ClientSize.Width - 24),
-        [Math]::Max(420, $calendarForm.ClientSize.Height - 170)
+    $CalendarGrid = New-Object System.Windows.Forms.TableLayoutPanel
+    $CalendarGrid.Location = New-Object System.Drawing.Point(12, 58)
+    $CalendarGrid.Size = New-Object System.Drawing.Size(
+        [Math]::Max(760, $CalendarForm.ClientSize.Width - 24),
+        [Math]::Max(420, $CalendarForm.ClientSize.Height - 170)
     )
-    $calendarGrid.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
-    $calendarGrid.ColumnCount = 7
-    $calendarGrid.RowCount = 7
-    $calendarGrid.CellBorderStyle = [System.Windows.Forms.TableLayoutPanelCellBorderStyle]::Single
-    $calendarGrid.GrowStyle = [System.Windows.Forms.TableLayoutPanelGrowStyle]::FixedSize
-    $calendarGrid.BackColor = $Script:ThemeSurfaceAlt
-    for ($column = 0; $column -lt 7; $column++)
+    $CalendarGrid.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
+    $CalendarGrid.ColumnCount = 7
+    $CalendarGrid.RowCount = 7
+    $CalendarGrid.GrowStyle = [System.Windows.Forms.TableLayoutPanelGrowStyle]::FixedSize
+    for ($Column = 0; $Column -lt 7; $Column++)
     {
-        $columnStyle = New-Object System.Windows.Forms.ColumnStyle
-        $columnStyle.SizeType = [System.Windows.Forms.SizeType]::Percent
-        $columnStyle.Width = 100.0 / 7
-        [void]$calendarGrid.ColumnStyles.Add($columnStyle)
+        $ColumnStyle = New-Object System.Windows.Forms.ColumnStyle
+        $ColumnStyle.SizeType = [System.Windows.Forms.SizeType]::Percent
+        $ColumnStyle.Width = 100.0 / 7
+        [void]$CalendarGrid.ColumnStyles.Add($ColumnStyle)
     }
-    for ($row = 0; $row -lt 7; $row++)
+    for ($Row = 0; $Row -lt 7; $Row++)
     {
-        $rowStyle = New-Object System.Windows.Forms.RowStyle
-        if ($row -eq 0)
+        $RowStyle = New-Object System.Windows.Forms.RowStyle
+        if ($Row -eq 0)
         {
-            $rowStyle.SizeType = [System.Windows.Forms.SizeType]::Absolute
-            $rowStyle.Height = 30
+            $RowStyle.SizeType = [System.Windows.Forms.SizeType]::Absolute
+            $RowStyle.Height = 30
         }
         else
         {
-            $rowStyle.SizeType = [System.Windows.Forms.SizeType]::Percent
-            $rowStyle.Height = 100.0 / 6
+            $RowStyle.SizeType = [System.Windows.Forms.SizeType]::Percent
+            $RowStyle.Height = 100.0 / 6
         }
-        [void]$calendarGrid.RowStyles.Add($rowStyle)
+        [void]$CalendarGrid.RowStyles.Add($RowStyle)
     }
-    $calendarForm.Controls.Add($calendarGrid)
+    $CalendarForm.Controls.Add($CalendarGrid)
 
-    $firstDayOfWeek = [int][System.Globalization.CultureInfo]::CurrentCulture.DateTimeFormat.FirstDayOfWeek
-    $weekdayNames = [System.Globalization.CultureInfo]::CurrentCulture.DateTimeFormat.AbbreviatedDayNames
-    for ($column = 0; $column -lt 7; $column++)
+    $FirstDayOfWeek = [int][System.Globalization.CultureInfo]::CurrentCulture.DateTimeFormat.FirstDayOfWeek
+    $WeekdayNames = [System.Globalization.CultureInfo]::CurrentCulture.DateTimeFormat.AbbreviatedDayNames
+    for ($Column = 0; $Column -lt 7; $Column++)
     {
-        $weekdayLabel = New-Object System.Windows.Forms.Label
-        $weekdayLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
-        $weekdayLabel.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
-        $weekdayLabel.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 10, [System.Drawing.FontStyle]::Bold)
-        $weekdayLabel.BackColor = $Script:ThemePrimary
-        $weekdayLabel.ForeColor = [System.Drawing.Color]::White
-        $weekdayLabel.Text = $weekdayNames[($firstDayOfWeek + $column) % 7]
-        $calendarGrid.Controls.Add($weekdayLabel, $column, 0)
+        $WeekdayLabel = New-Object System.Windows.Forms.Label
+        $WeekdayLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
+        $WeekdayLabel.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+        $WeekdayLabel.Font = New-Object System.Drawing.Font($Script:UiFontFamily, 10, [System.Drawing.FontStyle]::Bold)
+        $WeekdayLabel.Margin = [System.Windows.Forms.Padding]::new(2, 2, 2, 3)
+        $WeekdayLabel.Tag = 'Weekday'
+        $WeekdayLabel.Text = $WeekdayNames[($FirstDayOfWeek + $Column) % 7]
+        $CalendarGrid.Controls.Add($WeekdayLabel, $Column, 0)
     }
 
-    $legend = New-Object System.Windows.Forms.Label
-    $legend.Location = New-Object System.Drawing.Point(12, ($calendarGrid.Bottom + 10))
-    $legend.Size = New-Object System.Drawing.Size($calendarGrid.Width, 50)
-    $legend.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
-    $legend.ForeColor = $Script:ThemeText
-    $legend.Text = "Each day lists Medication | remaining quantity at the start of that date.`r`nGreen: supply available. Red: depleted. Gray: not filled yet. The outlined date is the shared spot-check date."
-    $calendarForm.Controls.Add($legend)
+    $Legend = New-Object System.Windows.Forms.Label
+    $Legend.Location = New-Object System.Drawing.Point(12, ($CalendarGrid.Bottom + 10))
+    $Legend.Size = New-Object System.Drawing.Size($CalendarGrid.Width, 50)
+    $Legend.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
+    $Legend.Tag = 'Muted'
+    $Legend.Text = "Each day lists Medication | remaining quantity at the start of that date.`r`nGreen: supply available. Red: depleted. Gray: not filled yet. The outlined date is the shared spot-check date."
+    $CalendarForm.Controls.Add($Legend)
 
-    $calendarToolTip = New-Object System.Windows.Forms.ToolTip
-    $calendarToolTip.AutoPopDelay = 30000
-    $calendarToolTip.InitialDelay = 500
-    $calendarToolTip.ReshowDelay = 100
+    $CalendarToolTip = New-Object System.Windows.Forms.ToolTip
+    $CalendarToolTip.AutoPopDelay = 30000
+    $CalendarToolTip.InitialDelay = 500
+    $CalendarToolTip.ReshowDelay = 100
 
-    $calendarForm.Tag = [datetime]::new($checkDate.Year, $checkDate.Month, 1)
-    $refreshCalendar = {
-        $monthStart = [datetime]$calendarForm.Tag
-        $calendarTitle.Text = $monthStart.ToString('MMMM yyyy')
-        foreach ($control in @($calendarGrid.Controls))
+    $CalendarForm.Tag = [datetime]::new($CheckDate.Year, $CheckDate.Month, 1)
+    # The modal dialog keeps this scope alive for the navigation handlers.
+    $RefreshCalendar = {
+        $MonthStart = [datetime]$CalendarForm.Tag
+        $CalendarTitle.Text = $MonthStart.ToString('MMMM yyyy')
+        foreach ($Control in @($CalendarGrid.Controls))
         {
-            if ($calendarGrid.GetRow($control) -gt 0)
+            if ($CalendarGrid.GetRow($Control) -gt 0)
             {
-                $calendarGrid.Controls.Remove($control)
-                $control.Dispose()
+                $CalendarGrid.Controls.Remove($Control)
+                $Control.Dispose()
             }
         }
 
-        $firstVisibleDate = $monthStart.AddDays(-(([int]$monthStart.DayOfWeek - $firstDayOfWeek + 7) % 7))
-        for ($dayOffset = 0; $dayOffset -lt 42; $dayOffset++)
+        $FirstVisibleDate = $MonthStart.AddDays(-(([int]$MonthStart.DayOfWeek - $FirstDayOfWeek + 7) % 7))
+        for ($DayOffset = 0; $DayOffset -lt 42; $DayOffset++)
         {
-            $calendarDate = $firstVisibleDate.AddDays($dayOffset)
-            $daySummary = Get-CalendarDaySummary -CalendarDate $calendarDate -Medications $medications
-            $medicationText = ($daySummary.Lines | ForEach-Object { $_.Text }) -join "`r`n"
-            $tooltipText = "$($calendarDate.ToLongDateString())`r`n$medicationText"
+            $CalendarDate = $FirstVisibleDate.AddDays($DayOffset)
+            $DaySummary = Get-CalendarDaySummary -CalendarDate $CalendarDate -Medications $Medications
+            $MedicationText = ($DaySummary.Lines | ForEach-Object { $_.Text }) -join "`r`n"
+            $TooltipText = "$($CalendarDate.ToLongDateString())`r`n$MedicationText"
 
-            $cell = New-Object System.Windows.Forms.Panel
-            $cell.Dock = [System.Windows.Forms.DockStyle]::Fill
-            $cell.Margin = New-Object System.Windows.Forms.Padding(1)
-            $cell.Padding = New-Object System.Windows.Forms.Padding(3)
-            $cell.BackColor = $themeSurface
-            $calendarToolTip.SetToolTip($cell, $tooltipText)
-            $cell.BorderStyle = if ($calendarDate.Date -eq $checkDate) {
-                [System.Windows.Forms.BorderStyle]::Fixed3D
+            $Cell = [MedsCalculatorGuiV2.RoundedPanel]::new()
+            $Cell.Diameter = 12
+            $Cell.Dock = [System.Windows.Forms.DockStyle]::Fill
+            $Cell.Margin = New-Object System.Windows.Forms.Padding(2)
+            $Cell.Padding = New-Object System.Windows.Forms.Padding(5, 3, 5, 3)
+            $CalendarToolTip.SetToolTip($Cell, $TooltipText)
+            $Cell.Tag = if ($CalendarDate.Date -eq $CheckDate) { 'SelectedDay' } else { 'CalendarDay' }
+
+            for ($LineIndex = $DaySummary.Lines.Count - 1; $LineIndex -ge 0; $LineIndex--)
+            {
+                $Line = $DaySummary.Lines[$LineIndex]
+                $LineLabel = New-Object System.Windows.Forms.Label
+                $LineLabel.Dock = [System.Windows.Forms.DockStyle]::Top
+                $LineLabel.Height = 18
+                $LineLabel.AutoEllipsis = $true
+                $LineLabel.Text = $Line.Text
+                $LineLabel.Tag = $Line.Status
+                $CalendarToolTip.SetToolTip($LineLabel, $TooltipText)
+                $Cell.Controls.Add($LineLabel)
+            }
+            $DayLabel = New-Object System.Windows.Forms.Label
+            $DayLabel.Dock = [System.Windows.Forms.DockStyle]::Top
+            $DayLabel.Height = 20
+            $DayLabel.Text = [string]$CalendarDate.Day
+            $DayLabel.Tag = if ($CalendarDate.Date -eq $CheckDate) {
+                'SelectedDate'
+            } elseif ($CalendarDate.Month -ne $MonthStart.Month) {
+                'NotFilled'
             } else {
-                [System.Windows.Forms.BorderStyle]::FixedSingle
+                'CalendarDate'
             }
-
-            for ($lineIndex = $daySummary.Lines.Count - 1; $lineIndex -ge 0; $lineIndex--)
-            {
-                $line = $daySummary.Lines[$lineIndex]
-                $lineLabel = New-Object System.Windows.Forms.Label
-                $lineLabel.Dock = [System.Windows.Forms.DockStyle]::Top
-                $lineLabel.Height = 18
-                $lineLabel.AutoEllipsis = $true
-                $lineLabel.Text = $line.Text
-                $lineLabel.ForeColor = if ($line.Status -eq 'Active') {
-                    $themeGreenText
-                } elseif ($line.Status -eq 'Depleted') {
-                    $themeRedText
-                } else {
-                    $themeMutedText
-                }
-                $calendarToolTip.SetToolTip($lineLabel, $tooltipText)
-                $cell.Controls.Add($lineLabel)
-            }
-            $dayLabel = New-Object System.Windows.Forms.Label
-            $dayLabel.Dock = [System.Windows.Forms.DockStyle]::Top
-            $dayLabel.Height = 20
-            $dayLabel.Text = [string]$calendarDate.Day
-            $dayLabel.ForeColor = if ($calendarDate.Month -ne $monthStart.Month -or $calendarDate.Year -ne $monthStart.Year) { $themeMutedText } else { $themeText }
-            $calendarToolTip.SetToolTip($dayLabel, $tooltipText)
-            $cell.Controls.Add($dayLabel)
-            $calendarGrid.Controls.Add($cell, $dayOffset % 7, ([int][Math]::Floor($dayOffset / 7) + 1))
+            $CalendarToolTip.SetToolTip($DayLabel, $TooltipText)
+            $Cell.Controls.Add($DayLabel)
+            $CalendarGrid.Controls.Add($Cell, $DayOffset % 7, ([int][Math]::Floor($DayOffset / 7) + 1))
+            Set-CalculatorTheme -Control $Cell -Palette $Palette
         }
-    }.GetNewClosure()
+    }
 
-    $previousButton.Add_Click({
-        $calendarForm.Tag = ([datetime]$calendarForm.Tag).AddMonths(-1)
-        & $refreshCalendar
-    }.GetNewClosure())
-    $nextButton.Add_Click({
-        $calendarForm.Tag = ([datetime]$calendarForm.Tag).AddMonths(1)
-        & $refreshCalendar
-    }.GetNewClosure())
+    $PreviousButton.Add_Click({
+        $CalendarForm.Tag = ([datetime]$CalendarForm.Tag).AddMonths(-1)
+        & $RefreshCalendar
+    })
+    $NextButton.Add_Click({
+        $CalendarForm.Tag = ([datetime]$CalendarForm.Tag).AddMonths(1)
+        & $RefreshCalendar
+    })
 
-    & $refreshCalendar
     try
     {
-        [void]$calendarForm.ShowDialog($form)
+        Set-CalculatorTheme -Control $CalendarForm -Palette $Palette
+        & $RefreshCalendar
+        [void]$CalendarForm.ShowDialog($Form)
     }
     finally
     {
-        $calendarToolTip.Dispose()
-        $calendarForm.Dispose()
+        $CalendarToolTip.Dispose()
+        $CalendarForm.Dispose()
     }
 }
 
 #endregion
+# ==================================================
+# ^^^^^ Monthly medication availability calendar ^^^^^
+# ==================================================
 
+# ==================================================
+# MARK: iCalendar generation and application event handlers
+# ==================================================
 #region iCalendar generation and application event handlers
 function New-IcsEventContent([object[]]$Medications, [TimeSpan]$AppointmentTime, [int]$DaysBeforeRefill) {
     if ($Medications.Count -eq 0)
     {
         throw 'At least one medication is required for an appointment.'
     }
-    $refillDate = $Medications[0].RefillDate.Date
-    foreach ($medication in $Medications)
+    $RefillDate = $Medications[0].RefillDate.Date
+    foreach ($Medication in $Medications)
     {
-        if ($medication.RefillDate.Date -ne $refillDate)
+        if ($Medication.RefillDate.Date -ne $RefillDate)
         {
             throw 'Medications in an appointment must have the same refill date.'
         }
     }
-    if ($DaysBeforeRefill -lt 0 -or $DaysBeforeRefill -gt ($refillDate - [datetime]::MinValue.Date).Days)
+    if ($DaysBeforeRefill -lt 0 -or $DaysBeforeRefill -gt ($RefillDate - [datetime]::MinValue.Date).Days)
     {
-        throw "The days-before value is outside the valid date range for refill date $($refillDate.ToShortDateString())."
+        throw "The days-before value is outside the valid date range for refill date $($RefillDate.ToShortDateString())."
     }
-    $appointmentDate = $refillDate.AddDays(-$DaysBeforeRefill)
-    $appointmentStartLocal = [DateTime]::SpecifyKind(
-        $appointmentDate.Add($AppointmentTime),
+    $AppointmentDate = $RefillDate.AddDays(-$DaysBeforeRefill)
+    $AppointmentStartLocal = [DateTime]::SpecifyKind(
+        $AppointmentDate.Add($AppointmentTime),
         [DateTimeKind]::Local
     )
-    if ([System.TimeZoneInfo]::Local.IsInvalidTime($appointmentStartLocal))
+    if ([System.TimeZoneInfo]::Local.IsInvalidTime($AppointmentStartLocal))
     {
-        throw "The selected appointment time does not exist on $($appointmentDate.ToShortDateString()) because of a daylight-saving time change."
+        throw "The selected appointment time does not exist on $($AppointmentDate.ToShortDateString()) because of a daylight-saving time change."
     }
 
-    $appointmentStartUtc = $appointmentStartLocal.ToUniversalTime()
-    $appointmentEndUtc = $appointmentStartUtc.AddHours(1)
-    $invariantCulture = [System.Globalization.CultureInfo]::InvariantCulture
-    $startUtc = $appointmentStartUtc.ToString("yyyyMMdd'T'HHmmss'Z'", $invariantCulture)
-    $endUtc = $appointmentEndUtc.ToString("yyyyMMdd'T'HHmmss'Z'", $invariantCulture)
-    $stampUtc = [DateTime]::UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", $invariantCulture)
-    $uid = '{0}@meds-calculator' -f [guid]::NewGuid().ToString()
-    $names = ($Medications | ForEach-Object { $_.Name }) -join ', '
-    $escapedSummary = ConvertTo-IcsText -Text "$names refill"
-    $refillDateText = $refillDate.ToString('yyyy-MM-dd', $invariantCulture)
-    $escapedDescription = ConvertTo-IcsText -Text "Refill $names medication supply. Refill date: $refillDateText."
-    $eventLines = @(
+    $AppointmentStartUtc = $AppointmentStartLocal.ToUniversalTime()
+    $AppointmentEndUtc = $AppointmentStartUtc.AddHours(1)
+    $InvariantCulture = [System.Globalization.CultureInfo]::InvariantCulture
+    $StartUtc = $AppointmentStartUtc.ToString("yyyyMMdd'T'HHmmss'Z'", $InvariantCulture)
+    $EndUtc = $AppointmentEndUtc.ToString("yyyyMMdd'T'HHmmss'Z'", $InvariantCulture)
+    $StampUtc = [DateTime]::UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", $InvariantCulture)
+    $Uid = '{0}@meds-calculator' -f [guid]::NewGuid().ToString()
+    $Names = ($Medications | ForEach-Object { $_.Name }) -join ', '
+    $EscapedSummary = ConvertTo-IcsText -Text "$Names refill"
+    $RefillDateText = $RefillDate.ToString('yyyy-MM-dd', $InvariantCulture)
+    $EscapedDescription = ConvertTo-IcsText -Text "Refill $Names medication supply. Refill date: $RefillDateText."
+    $EventLines = @(
         'BEGIN:VEVENT'
-        "UID:$uid"
-        "DTSTAMP:$stampUtc"
-        "DTSTART:$startUtc"
-        "DTEND:$endUtc"
-        "SUMMARY:$escapedSummary"
-        "DESCRIPTION:$escapedDescription"
+        "UID:$Uid"
+        "DTSTAMP:$StampUtc"
+        "DTSTART:$StartUtc"
+        "DTEND:$EndUtc"
+        "SUMMARY:$EscapedSummary"
+        "DESCRIPTION:$EscapedDescription"
         'BEGIN:VALARM'
         'TRIGGER;RELATED=START:-P1D'
         'ACTION:DISPLAY'
@@ -851,12 +1203,12 @@ function New-IcsEventContent([object[]]$Medications, [TimeSpan]$AppointmentTime,
         'END:VALARM'
         'END:VEVENT'
     )
-    return ($eventLines | ForEach-Object { ConvertTo-IcsContentLine -Line $_ }) -join "`r`n"
+    return ($EventLines | ForEach-Object { ConvertTo-IcsContentLine -Line $_ }) -join "`r`n"
 }
 
 function New-IcsCalendarContent([object[]]$Medications, [TimeSpan]$AppointmentTime, [int]$DaysBeforeRefill) {
-    $calendarLines = [System.Collections.Generic.List[string]]::new()
-    foreach ($line in @(
+    $CalendarLines = [System.Collections.Generic.List[string]]::new()
+    foreach ($Line in @(
         'BEGIN:VCALENDAR'
         'VERSION:2.0'
         'PRODID:-//Meds Calculator//Refill Appointment//EN'
@@ -864,48 +1216,48 @@ function New-IcsCalendarContent([object[]]$Medications, [TimeSpan]$AppointmentTi
         'METHOD:PUBLISH'
     ))
     {
-        [void]$calendarLines.Add($line)
+        [void]$CalendarLines.Add($Line)
     }
-    [void]$calendarLines.Add((New-IcsEventContent -Medications $Medications -AppointmentTime $AppointmentTime -DaysBeforeRefill $DaysBeforeRefill))
-    [void]$calendarLines.Add('END:VCALENDAR')
-    return $calendarLines -join "`r`n"
+    [void]$CalendarLines.Add((New-IcsEventContent -Medications $Medications -AppointmentTime $AppointmentTime -DaysBeforeRefill $DaysBeforeRefill))
+    [void]$CalendarLines.Add('END:VCALENDAR')
+    return $CalendarLines -join "`r`n"
 }
 
 function New-IcsAppointmentFiles([object[]]$Medications, [TimeSpan]$AppointmentTime, [int]$DaysBeforeRefill) {
-    $groups = @($Medications | Group-Object -Property { $_.RefillDate.Date.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture) } | Sort-Object Name)
-    foreach ($group in $groups)
+    $Groups = @($Medications | Group-Object -Property { $_.RefillDate.Date.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture) } | Sort-Object Name)
+    foreach ($Group in $Groups)
     {
         [PSCustomObject]@{
-            FileName = "Refills-$($group.Name).ics"
-            Content = New-IcsCalendarContent -Medications $group.Group -AppointmentTime $AppointmentTime -DaysBeforeRefill $DaysBeforeRefill
+            FileName = "Refills-$($Group.Name).ics"
+            Content = New-IcsCalendarContent -Medications $Group.Group -AppointmentTime $AppointmentTime -DaysBeforeRefill $DaysBeforeRefill
         }
     }
 }
 
-$copyFillDateButton.Add_Click({
-    $fillDate = $Script:MedicationEntries[0].FillDatePicker.Value.Date
-    for ($index = 1; $index -lt [int]$medicationCountInput.Value; $index++)
+$CopyFillDateButton.Add_Click({
+    $FillDate = $Script:MedicationEntries[0].FillDatePicker.Value.Date
+    for ($Index = 1; $Index -lt [int]$MedicationCountInput.Value; $Index++)
     {
-        $Script:MedicationEntries[$index].FillDatePicker.Value = $fillDate
+        $Script:MedicationEntries[$Index].FillDatePicker.Value = $FillDate
     }
     if ($Script:CurrentMedicationResults.Count -gt 0)
     {
         Update-Result
     }
 })
-$calculateButton.Add_Click({ Update-Result })
-$calendarButton.Add_Click({ Show-AvailabilityCalendar })
-$appointmentButton.Add_Click({
+$CalculateButton.Add_Click({ Update-Result })
+$CalendarButton.Add_Click({ Show-AvailabilityCalendar })
+$AppointmentButton.Add_Click({
     Update-Result
-    $medications = @(Get-MedicationResults -AsOfDate $checkDatePicker.Value.Date)
+    $Medications = @(Get-MedicationResults -AsOfDate $CheckDatePicker.Value.Date)
     try
     {
-        $calendarFiles = @(New-IcsAppointmentFiles -Medications $medications -AppointmentTime $appointmentTimePicker.Value.TimeOfDay -DaysBeforeRefill ([int]$daysBeforeInput.Value))
+        $CalendarFiles = @(New-IcsAppointmentFiles -Medications $Medications -AppointmentTime $AppointmentTimePicker.Value.TimeOfDay -DaysBeforeRefill ([int]$DaysBeforeInput.Value))
     }
     catch
     {
         [void][System.Windows.Forms.MessageBox]::Show(
-            $form,
+            $Form,
             "Could not create the appointments: $($_.Exception.Message)",
             'Appointment creation failed',
             [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -914,68 +1266,68 @@ $appointmentButton.Add_Click({
         return
     }
 
-    $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-    $dialog.Description = 'Choose a folder for the medication refill appointment files.'
-    $documentsPath = [Environment]::GetFolderPath('MyDocuments')
-    if (-not [string]::IsNullOrWhiteSpace($documentsPath))
+    $Dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+    $Dialog.Description = 'Choose a folder for the medication refill appointment files.'
+    $DocumentsPath = [Environment]::GetFolderPath('MyDocuments')
+    if (-not [string]::IsNullOrWhiteSpace($DocumentsPath))
     {
-        $dialog.SelectedPath = $documentsPath
+        $Dialog.SelectedPath = $DocumentsPath
     }
 
     try
     {
-        if ($dialog.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK)
+        if ($Dialog.ShowDialog($Form) -ne [System.Windows.Forms.DialogResult]::OK)
         {
             return
         }
-        $destinationFolder = $dialog.SelectedPath
+        $DestinationFolder = $Dialog.SelectedPath
     }
     finally
     {
-        $dialog.Dispose()
+        $Dialog.Dispose()
     }
 
-    $savedPaths = [System.Collections.Generic.List[string]]::new()
-    $currentPath = $null
+    $SavedPaths = [System.Collections.Generic.List[string]]::new()
+    $CurrentPath = $null
     try
     {
-        foreach ($calendarFile in $calendarFiles)
+        foreach ($CalendarFile in $CalendarFiles)
         {
-            $baseName = [System.IO.Path]::GetFileNameWithoutExtension($calendarFile.FileName)
-            $counter = 1
+            $BaseName = [System.IO.Path]::GetFileNameWithoutExtension($CalendarFile.FileName)
+            $Counter = 1
             do
             {
-                $suffix = if ($counter -gt 1) { "-$counter" } else { '' }
-                $currentPath = [System.IO.Path]::Combine($destinationFolder, "$baseName$suffix.ics")
-                $counter++
-            } while (Test-Path -LiteralPath $currentPath)
+                $Suffix = if ($Counter -gt 1) { "-$Counter" } else { '' }
+                $CurrentPath = [System.IO.Path]::Combine($DestinationFolder, "$BaseName$Suffix.ics")
+                $Counter++
+            } while (Test-Path -LiteralPath $CurrentPath)
 
-            $stream = [System.IO.File]::Open($currentPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+            $Stream = [System.IO.File]::Open($CurrentPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
             try
             {
-                $writer = [System.IO.StreamWriter]::new($stream, [System.Text.UTF8Encoding]::new($false))
+                $Writer = [System.IO.StreamWriter]::new($Stream, [System.Text.UTF8Encoding]::new($false))
                 try
                 {
-                    $writer.Write($calendarFile.Content + "`r`n")
+                    $Writer.Write($CalendarFile.Content + "`r`n")
                 }
                 finally
                 {
-                    $writer.Dispose()
+                    $Writer.Dispose()
                 }
             }
             finally
             {
-                $stream.Dispose()
+                $Stream.Dispose()
             }
-            [void]$savedPaths.Add($currentPath)
+            [void]$SavedPaths.Add($CurrentPath)
         }
     }
     catch
     {
-        $savedDetails = if ($savedPaths.Count -gt 0) { $savedPaths -join "`r`n" } else { '(none)' }
+        $SavedDetails = if ($SavedPaths.Count -gt 0) { $SavedPaths -join "`r`n" } else { '(none)' }
         [void][System.Windows.Forms.MessageBox]::Show(
-            $form,
-            "Could not create all appointment files: $($_.Exception.Message)`r`n`r`nLast attempted file (which may be incomplete):`r`n$currentPath`r`n`r`nFiles created so far:`r`n$savedDetails",
+            $Form,
+            "Could not create all appointment files: $($_.Exception.Message)`r`n`r`nLast attempted file (which may be incomplete):`r`n$CurrentPath`r`n`r`nFiles created so far:`r`n$SavedDetails",
             'Appointment files failed',
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Error
@@ -983,23 +1335,23 @@ $appointmentButton.Add_Click({
         return
     }
 
-    $openErrors = [System.Collections.Generic.List[string]]::new()
-    foreach ($savedPath in $savedPaths)
+    $OpenErrors = [System.Collections.Generic.List[string]]::new()
+    foreach ($SavedPath in $SavedPaths)
     {
         try
         {
-            Start-Process -FilePath $savedPath -ErrorAction Stop
+            Start-Process -FilePath $SavedPath -ErrorAction Stop
         }
         catch
         {
-            [void]$openErrors.Add("$savedPath`r`n$($_.Exception.Message)")
+            [void]$OpenErrors.Add("$SavedPath`r`n$($_.Exception.Message)")
         }
     }
-    if ($openErrors.Count -gt 0)
+    if ($OpenErrors.Count -gt 0)
     {
         [void][System.Windows.Forms.MessageBox]::Show(
-            $form,
-            "The files were saved, but these could not be opened automatically:`r`n`r`n$($openErrors -join "`r`n`r`n")",
+            $Form,
+            "The files were saved, but these could not be opened automatically:`r`n`r`n$($OpenErrors -join "`r`n`r`n")",
             'Appointment files saved',
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Warning
@@ -1007,12 +1359,24 @@ $appointmentButton.Add_Click({
     }
 })
 
-[void]$form.ShowDialog()
-$form.Dispose()
-$Script:DatePickerFont.Dispose()
-if ($null -ne $applicationIcon)
+try
 {
-    $applicationIcon.Dispose()
+    Set-CalculatorTheme -Control $Form -Palette $Script:Palette
+    [void]$Form.ShowDialog()
+}
+finally
+{
+    $Form.Dispose()
+    $MedicationToolTip.Dispose()
+    $AppointmentToolTip.Dispose()
+    $Script:DatePickerFont.Dispose()
+    if ($null -ne $ApplicationIcon)
+    {
+        $ApplicationIcon.Dispose()
+    }
 }
 #endregion
+# ==================================================
+# ^^^^^ iCalendar generation and application event handlers ^^^^^
+# ==================================================
 

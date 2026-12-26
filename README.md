@@ -2,9 +2,9 @@
 
 **Author:** KNail  
 **Website:** [my02dcents.com](https://www.my02dcents.com/)  
-**Version:** 1.0  
+**Version:** 1.1\
 **Creation date:** 2026-11-22  
-**Last updated:** 2026-11-22
+**Last updated:** 2026-12-26
 
 A Windows desktop tool for estimating medication supply, checking remaining quantities on a shared date, viewing a monthly availability calendar, and preparing refill reminders for Outlook or another iCalendar-compatible calendar.
 
@@ -23,18 +23,23 @@ This software is free to use and is provided **"AS IS"**, without warranties of 
 - View a monthly calendar with each medication's remaining quantity shown in each day's cell.
 - Create one `.ics` file per refill date, combining medications that share the date in one appointment.
 - Calendar entries use green for available supply, red for depleted supply, and gray before the first fill date.
+- Switch between burgundy dark mode and light mode without losing inputs or results.
 
 ## Screenshots
 
-These screenshots use fictional medication names and example dates.
+These screenshots show version 1.1 with fictional medication names and example dates.
 
-### Calculator and results
+### Calculator and results in dark mode
 
-![Calculator with two example medications and their results](docs/screenshots/calculator.png)
+![Burgundy dark mode calculator with two example medications and their results](docs/screenshots/calculator.png)
+
+### Calculator and results in light mode
+
+![Light mode calculator with the same two example medications and results](docs/screenshots/calculator-light.png)
 
 ### Availability calendar
 
-![Availability calendar showing example medication supplies](docs/screenshots/availability-calendar.png)
+![Availability calendar with light-gray tiles, color-coded supply, and the outlined spot-check date](docs/screenshots/availability-calendar.png)
 
 ## Requirements
 
@@ -52,16 +57,30 @@ Open PowerShell in the folder containing the script and run:
 ```
 
 The script opens the **Medication Supply Calculator** window.
+Both the script and the EXE open in burgundy dark mode. Select **Use light mode**
+or **Use dark mode** in the header to switch without clearing your entries or
+results. The change lasts for the current session and applies to the availability
+calendar as well. Input fields and calendar cells are light gray in both
+modes. Windows may still use system colors while a date or time field is being
+edited or when a native popup or dialog is open.
 
 ## Portable Windows EXE
 
-The EXE contains the PowerShell
-script and runs it using Windows PowerShell and .NET Framework. 
+Version 1.1 of the [portable EXE](Meds-Calculator.exe) includes the redesigned
+interface. It embeds the PowerShell script and runs it using Windows PowerShell
+and .NET Framework.
 The target workstation needs Windows PowerShell 5.1,
 .NET Framework 4.x, and an interactive desktop.
 Copy `Meds-Calculator.exe` to the workstation and double-click it to launch.
 No installer or administrator privileges are required by the application.
 
+## What's new in 1.1 (2026-12-26)
+
+- Wider layout with more room between fields and rounded cards, inputs, and buttons.
+- Burgundy dark mode by default, with a light mode toggle in the header.
+- Light-gray input fields and calendar tiles in both themes. The spot-check
+  date is outlined, and supply status colors remain visible.
+- Medication estimates and refill appointment file generation are unchanged.
 
 ## Enter medication details
 
